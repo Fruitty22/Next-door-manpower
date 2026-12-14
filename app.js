@@ -201,7 +201,8 @@
     const m = { el: ov.querySelector('.modal'), close };
     onMount && onMount(m);
     const first = ov.querySelector('input:not([type=checkbox]):not([type=hidden]),select,textarea') || ov.querySelector('[data-autofocus]');
-    first && setTimeout(() => first.focus(), 30);
+    // phones/tablets: don't auto-focus (it pops the keyboard over the sheet)
+    first && !matchMedia('(pointer: coarse)').matches && setTimeout(() => first.focus(), 30);
     return m;
   }
 
@@ -506,10 +507,10 @@
         <span class="hint" id="typeHint">${perm ? 'Perm staff always get their fixed default rate.' : 'Temp workers have no rate of their own — they get the event rate, or an override you type in.'}</span></div>
       <div class="field full"><label>Full name *</label><input name="name" value="${esc(w.name)}" placeholder="e.g. John Tan" required /></div>
       <div class="field"><label>Email</label><input name="email" type="email" value="${esc(w.email)}" placeholder="john@email.com" /></div>
-      <div class="field"><label>Phone</label><input name="phone" type="tel" autocomplete="off" value="${esc(w.phone)}" placeholder="+65 9123 4567" /></div>
+      <div class="field"><label>Phone</label><input name="phone" type="tel" inputmode="tel" autocomplete="off" value="${esc(w.phone)}" placeholder="+65 9123 4567" /></div>
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Default pay type</label>
         ${rateToggle('rateType', w.rateType === 'day' ? 'day' : 'hour')}</div>
-      <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Default rate (${db.settings.currency}) *</label><input name="rate" type="number" step="0.5" min="0" value="${w.rate ?? ''}" placeholder="13 or 80" /></div>
+      <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Default rate (${db.settings.currency}) *</label><input name="rate" type="number" inputmode="decimal" step="0.5" min="0" value="${w.rate ?? ''}" placeholder="13 or 80" /></div>
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Staff ID</label><input name="staffId" value="${esc(w.staffId || (perm && !w.id ? nextStaffId() : ''))}" placeholder="Auto e.g. NDM-P021" /></div>
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Position *</label><input name="position" list="posList" value="${esc(w.position)}" placeholder="e.g. Event Supervisor" />
         <datalist id="posList">${POSITIONS.map((p) => `<option value="${p}"></option>`).join('')}</datalist></div>
@@ -517,7 +518,7 @@
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Employment</label>${toggle('employment', w.employment === 'Part-time' ? 'Part-time' : 'Full-time', [['Full-time', 'Full-time'], ['Part-time', 'Part-time']])}</div>
       <div class="field full perm-only" style="${perm ? '' : 'display:none'};margin-top:4px"><label style="color:var(--orange-deep)">Emergency contact</label></div>
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Name</label><input name="emergencyName" value="${esc(w.emergencyName)}" placeholder="e.g. Mary Tan" /></div>
-      <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Relationship · Phone</label><div style="display:flex;gap:8px"><input name="emergencyRel" value="${esc(w.emergencyRel)}" placeholder="Mother" style="max-width:110px" /><input name="emergencyPhone" type="tel" value="${esc(w.emergencyPhone)}" placeholder="+65 9xxx xxxx" /></div></div>
+      <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Relationship · Phone</label><div style="display:flex;gap:8px"><input name="emergencyRel" value="${esc(w.emergencyRel)}" placeholder="Mother" style="max-width:110px" /><input name="emergencyPhone" type="tel" inputmode="tel" value="${esc(w.emergencyPhone)}" placeholder="+65 9xxx xxxx" /></div></div>
       <div class="field full"><label>Notes</label><textarea name="notes" placeholder="Skills, availability, bank / PayNow name…">${esc(w.notes)}</textarea></div>
     </div>`;
   }
@@ -691,8 +692,8 @@
         <div class="field"><label>Start date *</label><input name="startDate" type="date" value="${v.startDate}" /></div>
         <div class="field"><label>End date *</label><input name="endDate" type="date" value="${v.endDate}" /></div>
         <div class="field"><label>Event pay type</label>${rateToggle('rateMode', v.rateMode === 'day' ? 'day' : 'hour')}</div>
-        <div class="field"><label>Event rate (${db.settings.currency}) * <span id="evUnit">${v.rateMode === 'day' ? 'per day' : 'per hour'}</span></label><input name="rate" type="number" step="0.5" min="0" value="${+v.rate || ''}" placeholder="e.g. 13" /></div>
-        <div class="field"><label>Crew needed per day <span class="hint">(optional)</span></label><input name="crewNeeded" type="number" min="0" step="1" value="${+v.crewNeeded || ''}" placeholder="e.g. 12" /></div>
+        <div class="field"><label>Event rate (${db.settings.currency}) * <span id="evUnit">${v.rateMode === 'day' ? 'per day' : 'per hour'}</span></label><input name="rate" type="number" inputmode="decimal" step="0.5" min="0" value="${+v.rate || ''}" placeholder="e.g. 13" /></div>
+        <div class="field"><label>Crew needed per day <span class="hint">(optional)</span></label><input name="crewNeeded" type="number" inputmode="numeric" min="0" step="1" value="${+v.crewNeeded || ''}" placeholder="e.g. 12" /></div>
         <span class="hint full" style="margin-top:-6px">Every temp worker on this event gets this rate. Need more on one day? Set a special day rate on the event page. Perm staff keep their own rate.</span>
         ${e ? `<div class="field full"><label style="display:flex;gap:8px;align-items:center;color:var(--text);font-weight:550"><input type="checkbox" name="applyAll" /> Also update this event's unpaid shifts to the new rate (special days and perm staff keep theirs)</label></div>` : ''}
         <div class="field full"><label>Colour</label><div class="chips" id="colorChips">${COLORS.map((c) => `<span class="chip ${c === v.color ? 'on' : ''}" data-c="${c}" style="background:${c};width:30px;height:30px;padding:0;border:3px solid ${c === v.color ? 'var(--text)' : 'transparent'}"></span>`).join('')}</div><input type="hidden" name="color" value="${v.color}" /></div>
@@ -837,7 +838,7 @@
       body: `<p class="muted" style="margin-top:0">${esc(e.name)} · normal event rate: <b>${eventRateText(e)}</b></p>
         <div class="form">
           <div class="field full"><label>Pay type for this day</label>${rateToggle('rateType', v.rateType)}</div>
-          <div class="field full"><label>Rate (${db.settings.currency})</label><input name="rate" type="number" step="0.5" min="0" value="${v.rate}" placeholder="e.g. 15" /><span class="hint">Applies to temp workers only — perm staff keep their own rate.</span></div>
+          <div class="field full"><label>Rate (${db.settings.currency})</label><input name="rate" type="number" inputmode="decimal" step="0.5" min="0" value="${v.rate}" placeholder="e.g. 15" /><span class="hint">Applies to temp workers only — perm staff keep their own rate.</span></div>
           <div class="field full"><label style="display:flex;gap:8px;align-items:center;color:var(--text);font-weight:550">
             <input type="checkbox" name="apply" ${unpaid.length ? 'checked' : 'disabled'} /> Apply to the ${unpaid.length} unpaid temp shift(s) already booked on this day</label>
             ${paidN ? `<span class="hint">${paidN} paid shift(s) on this day won't change.</span>` : ''}</div>
@@ -912,11 +913,11 @@
           <div class="chips" id="dayChips">${days.map((d) => `<span class="chip ${pickedDays.has(d) ? 'on' : ''}" data-d="${d}" title="${e.dayRates?.[d] ? 'Special rate ' + rtText(e.dayRates[d].rateType, e.dayRates[d].rate) : ''}">${fmtDow(d)}${e.dayRates?.[d] ? ' ⚡' : ''}</span>`).join('')}</div></div>
         <div class="field"><label>Start time</label><input name="start" type="time" value="09:00" /></div>
         <div class="field"><label>End time</label><input name="end" type="time" value="18:00" /></div>
-        <div class="field"><label>Unpaid break (mins)</label><input name="breakMins" type="number" min="0" step="5" value="0" /></div>
+        <div class="field"><label>Unpaid break (mins)</label><input name="breakMins" type="number" inputmode="numeric" min="0" step="5" value="0" /></div>
         <div class="field"><label>Pay</label>
           ${toggle('rateMode', 'event', [['event', `Event rate · ${eventRateText(e)}`], ['custom', 'Override rate']])}</div>
         <div class="field" id="rateField" style="display:none"><label>Override rate (${db.settings.currency}) ${e.rateMode === 'day' ? 'per day' : 'per hour'}</label>
-          <input name="rate" type="number" step="0.5" min="0" placeholder="Type amount, e.g. 15" /></div>
+          <input name="rate" type="number" inputmode="decimal" step="0.5" min="0" placeholder="Type amount, e.g. 15" /></div>
         <span class="hint full" style="margin-top:-6px">${Object.keys(e.dayRates || {}).length ? '⚡ days use their special rate. ' : ''}Perm staff keep their own rate unless you override.</span>
       </div>`,
       foot: `<span class="hint left" id="assignHint"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Assign</button>`,
@@ -984,11 +985,11 @@
           <select name="eventId"><option value="">— Manual tasking (no event) —</option>${sortedEvents.map((e) => `<option value="${e.id}" ${e.id === v.eventId ? 'selected' : ''}>${esc(e.name)} (${range(e.startDate, e.endDate)})</option>`).join('')}</select></div>
         <div class="field full" id="taskField" style="${v.eventId ? 'display:none' : ''}"><label>Task description</label><input name="task" value="${esc(v.task)}" placeholder="e.g. Warehouse stock-take" /></div>
         <div class="field"><label>Date *</label><input name="date" type="date" value="${v.date}" /></div>
-        <div class="field"><label>Unpaid break (mins)</label><input name="breakMins" type="number" min="0" step="5" value="${v.breakMins || 0}" /></div>
+        <div class="field"><label>Unpaid break (mins)</label><input name="breakMins" type="number" inputmode="numeric" min="0" step="5" value="${v.breakMins || 0}" /></div>
         <div class="field"><label>Start *</label><input name="start" type="time" value="${v.start}" /></div>
         <div class="field"><label>End *</label><input name="end" type="time" value="${v.end}" /></div>
         <div class="field"><label>Pay type</label>${rateToggle('rateType', v.rateType === 'day' ? 'day' : 'hour')}</div>
-        <div class="field"><label>Rate (${db.settings.currency}) * <span class="hint">type to override</span></label><input name="rate" type="number" step="0.5" min="0" value="${v.rate}" /></div>
+        <div class="field"><label>Rate (${db.settings.currency}) * <span class="hint">type to override</span></label><input name="rate" type="number" inputmode="decimal" step="0.5" min="0" value="${v.rate}" /></div>
         <div class="field full"><label>Notes</label><input name="notes" value="${esc(v.notes)}" placeholder="Optional" /></div>
         <div class="full hint" id="rateSrc" style="display:flex;justify-content:space-between;gap:8px;align-items:center"></div>
         <div class="full calc-box"><span id="calcText">—</span><b id="calcPay">${db.settings.currency}0.00</b></div>
@@ -1099,7 +1100,22 @@
         }).join('')}
       </div>
       <p class="hint" style="margin-top:10px">👥 = workers on shift · • = has unpaid worked shifts</p>
+      ${calAgenda()}
     </section>`;
+  }
+
+  /* Phones: compact "today" agenda under the month grid (hidden on wide screens via CSS) */
+  function calAgenda() {
+    const t = today(); const em = eventMap();
+    const ss = db.shifts.filter((s) => s.date === t && (!state.calWorker || s.workerId === state.calWorker));
+    const groups = groupBy(ss, (s) => shiftLabel(s, em));
+    return `<div class="cal-agenda">
+      <div class="day-head"><span>Today · ${fmtDow(t)}</span><span class="muted">${new Set(ss.map((s) => s.workerId)).size} on shift</span></div>
+      ${groups.length ? `<div class="list">${groups.map(([lab, list]) => {
+        const st = list.map((s) => s.start).sort()[0]; const en = list.map((s) => s.end).sort().pop();
+        return `<button type="button" class="row-item" data-act="day" data-arg="${t}"><span class="grow"><span class="title">${esc(lab)}</span><span class="meta">${st}–${en} · ${new Set(list.map((s) => s.workerId)).size} crew · ${money(sum(list, shiftPay))}</span></span><span class="muted">›</span></button>`;
+      }).join('')}</div>` : `<button type="button" class="row-item" data-act="day" data-arg="${t}"><span class="grow meta">No one booked today — tap to book</span><span class="muted">›</span></button>`}
+    </div>`;
   }
 
   function showDay(d) {
@@ -1280,7 +1296,7 @@
         <h2>Pay cycle</h2>
         <div class="form" id="setForm">
           <div class="field"><label>A pay period starts on</label><input name="periodAnchor" type="date" value="${s.periodAnchor}" /><span class="hint">Periods repeat every 14 days from this date</span></div>
-          <div class="field"><label>Pay due (days after period ends)</label><input name="payDueDays" type="number" min="0" value="${s.payDueDays}" /></div>
+          <div class="field"><label>Pay due (days after period ends)</label><input name="payDueDays" type="number" inputmode="numeric" min="0" value="${s.payDueDays}" /></div>
           <div class="field"><label>Currency symbol</label><input name="currency" value="${esc(s.currency)}" /></div>
           <div class="field"><label>Current period</label><div class="calc-box" style="font-size:13px"><span>${range(cur.start, cur.end)}</span><span>due ${fmt(cur.due)}</span></div></div>
           <div class="full"><button class="btn primary" data-act="save-settings">Save settings</button></div>
@@ -1468,6 +1484,14 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
     const pos = t.selectionStart; render();
     const n = $('#' + t.id); n.focus(); n.setSelectionRange(pos, pos);
   });
+
+  // Touch: tapping anywhere in a card cell that only holds a checkbox toggles it (bigger tap target)
+  document.addEventListener('click', (ev) => {
+    const td = ev.target.closest && ev.target.closest('td'); if (!td || ev.target.matches('input, button, a, label')) return;
+    const cbs = td.querySelectorAll('input[type=checkbox]'); if (cbs.length !== 1 || td.textContent.trim()) return;
+    cbs[0].click();
+  });
+
 
   // Enter / Space on a keyboard-reachable card, row, calendar day or chip acts like a click
   document.addEventListener('keydown', (ev) => {
@@ -1944,6 +1968,9 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
 
   // Installable app (PWA): works offline once loaded. Only on https (e.g. Vercel / Netlify).
   if ('serviceWorker' in navigator && location.protocol === 'https:') {
-    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+    window.addEventListener('load', () => navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
+      // installed app stays open for days: look for a new version whenever it comes back to the front
+      document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
+    }).catch(() => {}));
   }
 })();
