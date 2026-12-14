@@ -10,7 +10,7 @@
 
   --bg: #fff4e8;
   --text: #2a1a0c;
-  --muted: #8a6f58;
+  --muted: #75593f;
   --line: rgba(120, 70, 20, 0.12);
 
   --glass: rgba(255, 255, 255, 0.58);
@@ -478,3 +478,180 @@ button.stat:hover .go { opacity: 1; transform: none; }
 .sub-link:hover { color: var(--orange-deep); }
 @media (hover: none) { .stat .go { opacity: .9; transform: none; } }
 @media (max-width: 820px) { button.stat { padding: 14px; } }
+
+/* ===== UI/UX POLISH ===== */
+/* Readable accent text (orange/green/red/blue text on light glass failed contrast) */
+:root {
+  color-scheme: light;
+  --orange-text: #b84700;
+  --green-text: #1d7a3c;
+  --red-text: #c8261c;
+  --blue-text: #0a62c2;
+  --focus: 0 0 0 3px rgba(255, 138, 0, .55);
+  --th-bg: rgba(255, 249, 242, .96);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    color-scheme: dark; /* native date/time pickers, selects, checkboxes, scrollbars follow dark mode */
+    --orange-text: #ffa24a;
+    --green-text: #5fd884;
+    --red-text: #ff7a70;
+    --blue-text: #6cb6ff;
+    --focus: 0 0 0 3px rgba(255, 159, 10, .7);
+    --th-bg: rgba(44, 26, 11, .97);
+  }
+  .overlay { background: rgba(0, 0, 0, .45); }
+  .modal { box-shadow: 0 30px 80px rgba(0, 0, 0, .55); }
+  .x { color: var(--text); }
+}
+.pill.orange { color: var(--orange-text); }
+.pill.green { color: var(--green-text); }
+.pill.red { color: var(--red-text); }
+.pill.blue { color: var(--blue-text); }
+.btn.danger { color: var(--red-text); }
+.btn.success { color: var(--green-text); }
+.datebox, .day-head, .cal .crew, .cal .wshift { color: var(--orange-text); }
+.calc-box b { color: var(--orange-text); }
+.warnbox { color: var(--red-text); }
+
+/* Keyboard focus: always visible, never on mouse click */
+.btn:focus-visible, .x:focus-visible, .seg button:focus-visible, .chip:focus-visible, .nav a:focus-visible, .nav button:focus-visible,
+.period-tab:focus-visible, [role="button"]:focus-visible, a:focus-visible, input[type="checkbox"]:focus-visible {
+  outline: none; box-shadow: var(--focus);
+}
+.btn.primary:focus-visible, .nav a.active:focus-visible, .period-tab.on:focus-visible { box-shadow: 0 0 0 3px var(--bg), 0 0 0 6px var(--orange); }
+tr[role="button"]:focus-visible { box-shadow: none; }
+tr[role="button"]:focus-visible td { background: var(--orange-soft); }
+tr[role="button"]:focus-visible td:first-child { box-shadow: inset 3px 0 0 var(--orange); }
+.event-card:focus-visible, .cal .cell:focus-visible { box-shadow: 0 0 0 3px var(--orange); }
+
+/* Inline validation */
+.field.invalid input, .field.invalid select, .field.invalid textarea { border-color: var(--red); box-shadow: 0 0 0 3px rgba(255, 59, 48, .15); }
+.field.invalid > label { color: var(--red-text); }
+.field-err { font-size: 12px; font-weight: 600; color: var(--red-text); }
+.field-err::before { content: "⚠ "; }
+
+/* Breadcrumb on the event page */
+.crumbs { display: flex; align-items: center; gap: 6px; margin: 0 4px 10px; min-width: 0; font-size: 13px; }
+.crumb-sep { color: var(--muted); }
+.crumb-here { font-weight: 650; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+
+/* Tables: quieter links, tabular figures, no wrapping times */
+td a[href^="tel:"], td a[href^="mailto:"], .minis a { text-decoration: none; }
+td a[href^="tel:"]:hover, td a[href^="mailto:"]:hover, .minis a:hover { text-decoration: underline; color: var(--orange-text); }
+td.num, .minis b, .stat .value, .period-tab .pt-sub, .calc-box b { font-variant-numeric: tabular-nums; }
+td.t-time { white-space: nowrap; }
+td.t-time .pill { margin-left: 2px; }
+
+/* Popups: section headings inside detail popups */
+.modal-body h4 { margin: 20px 0 6px; font-size: 13px; text-transform: uppercase; letter-spacing: .5px; color: var(--muted); }
+.modal-body h4 + p.muted { margin: 0 0 4px; }
+
+/* Calendar: white names stay readable on light event colours */
+.cal .ev { background-image: linear-gradient(rgba(0, 0, 0, .2), rgba(0, 0, 0, .2)); text-shadow: 0 1px 1px rgba(0, 0, 0, .25); }
+
+/* Payroll: overdue / due-soon fortnights stand out even when not selected */
+.period-tab.lvl-3:not(.on) { border-color: rgba(255, 59, 48, .45); }
+.period-tab.lvl-3:not(.on) .pt-sub { color: var(--red-text); opacity: 1; font-weight: 650; }
+.period-tab.lvl-2:not(.on) { border-color: rgba(255, 204, 0, .6); }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+  .event-card:hover, button.stat:hover { transform: none; }
+}
+
+/* ---- desktop / laptop only ---- */
+@media (min-width: 821px) {
+  /* icon buttons: one consistent square size */
+  .btn.icon.small { min-width: 32px; height: 32px; justify-content: center; padding: 0 8px; }
+  td.actions .btn + .btn { margin-left: 4px; }
+
+  /* clickable rows/cards/cells feel clickable */
+  tr.clickable:hover td { background: var(--orange-soft); }
+  .row-item[data-act] { border-radius: 10px; transition: background .12s; }
+  .row-item[data-act]:hover { background: var(--orange-soft); }
+
+  /* calendar: weekend tint, hover lift, clearer "other month" */
+  .cal .cell:nth-child(7n), .cal .cell:nth-child(7n - 1) { background: color-mix(in srgb, var(--glass-strong) 82%, var(--orange) 6%); }
+  .cal .cell:hover { box-shadow: 0 0 0 2px var(--orange); }
+  .cal .cell.other { opacity: .38; }
+  .cal .ev { font-size: 11.5px; }
+
+  /* payroll: action bar stays in view while you tick down a long list */
+  .sticky-actions {
+    position: sticky; bottom: 12px; z-index: 3; margin-top: 12px; padding: 10px 12px 10px 16px; border-radius: 16px;
+    background: var(--glass-strong); -webkit-backdrop-filter: blur(20px); backdrop-filter: blur(20px);
+    border: 1px solid var(--glass-border); box-shadow: 0 8px 24px rgba(120, 50, 0, .12);
+  }
+
+  /* page heading area: consistent rhythm */
+  .page-head p { font-size: 14px; }
+  .card h2 .count { font-variant-numeric: tabular-nums; }
+}
+/* sticky table headers: a wrapper that is its own scroll box traps them, so tables that fit (.fits, set by JS) don't scroll */
+@media (min-width: 821px) {
+  .table-wrap.fits { overflow-x: clip; overflow-y: visible; }
+  .table-wrap thead th { z-index: 2; background: var(--th-bg); }
+}
+
+/* ===== FEATURES ===== */
+/* smart picker toolbar (Assign workers) */
+.field:has(> .fx-pickbar), .field:has(> #fxBList), .fx-need-grid { min-width: 0; }
+.fx-pickbar, .fx-pickacts { max-width: 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; }
+.fx-pickbar .seg button { padding: 5px 11px; font-size: 12.5px; }
+.fx-sort { padding: 7px 10px; border-radius: 11px; border: 1px solid var(--line); background: var(--glass-strong); font-size: 13px; font-weight: 600; color: var(--text); max-width: 100%; }
+.fx-pickacts .fx-sort { flex: 1 1 180px; }
+.fx-teams:empty { display: none; }
+.fx-teams { margin-top: 8px; }
+.fx-team { display: inline-flex; align-items: center; gap: 6px; }
+.fx-team small { opacity: .7; }
+.fx-x { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--line); font-size: 13px; line-height: 1; color: var(--muted); }
+.fx-x:hover { background: rgba(255,59,48,.18); color: var(--red); }
+.fx-warn:empty { display: none; }
+.fx-warn { margin-top: 6px; }
+.picker label .fx-mini { padding: 1px 7px; font-size: 11px; }
+.picker label:has(.fx-busy), .picker label:has(.fx-on) { opacity: .55; }
+.picker label:has(.fx-busy) input, .picker label:has(.fx-on) input { filter: grayscale(1); }
+.picker label.fx-paid { opacity: .55; cursor: default; }
+.picker { margin-top: 8px; }
+.chip .fx-chipfill { font-size: 10.5px; font-weight: 700; opacity: .75; }
+
+/* filled / needed */
+.fx-fill { margin-right: 4px; }
+.fx-calfill { font-size: 10.5px; font-weight: 750; padding: 0 5px; border-radius: 6px; margin-left: auto; }
+.cal .num .fx-calfill { margin-left: 4px; }
+.fx-calfill.ok { background: rgba(47,180,90,.16); color: var(--green); }
+.fx-calfill.short { background: rgba(255,59,48,.14); color: var(--red); }
+.fx-staff-list .row-item { padding: 7px 4px; gap: 8px; }
+.fx-staff-row.fx-past { opacity: .55; }
+.fx-bar { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; margin-top: 4px; max-width: 220px; }
+.fx-bar i { display: block; height: 100%; border-radius: 3px; background: var(--grad); }
+.fx-bar i.ok { background: var(--green); }
+.fx-bar i.low { background: var(--red); min-width: 4px; }
+.fx-count { font-variant-numeric: tabular-nums; font-size: 14px; }
+.fx-count.ok { color: var(--green); }
+.fx-count.short { color: var(--red); }
+.fx-staff-list { max-height: 360px; overflow-y: auto; }
+.fx-need-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 8px; }
+.fx-need-grid label { display: flex; flex-direction: column; gap: 4px; font-size: 12px; font-weight: 650; color: var(--muted); }
+.fx-need-grid input { padding: 8px 10px; border-radius: 10px; border: 1px solid var(--line); background: var(--glass-strong); outline: none; width: 100%; }
+.fx-checks { gap: 8px; }
+.fx-checks label { display: flex; gap: 8px; align-items: center; color: var(--text); font-weight: 550; font-size: 13.5px; }
+
+/* roster preview */
+textarea.fx-roster { min-height: 280px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; resize: vertical; }
+
+@media (max-width: 820px) {
+  .fx-pickbar .seg button { padding: 6px 9px; }
+  .fx-pickbar .fx-sort { flex: 1 1 140px; min-width: 0; }
+  .fx-pickacts .btn { flex: 1 1 auto; }
+  .fx-pickacts .fx-sort { flex: 1 1 100%; order: 9; }
+  .fx-sort { font-size: 16px !important; }
+  .picker label { flex-wrap: wrap; row-gap: 4px; }
+  .picker label small { flex: 1 0 100%; margin-left: 0; padding-left: 28px; }
+  .fx-calfill { font-size: 8.5px; padding: 0 3px; margin-left: 0 !important; }
+  .fx-staff-list { max-height: none; }
+  .fx-bar { max-width: none; }
+  textarea.fx-roster { min-height: 240px; font-size: 13px !important; }
+  .fx-need-grid { grid-template-columns: 1fr 1fr; }
+}

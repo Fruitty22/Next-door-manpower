@@ -17,7 +17,7 @@
   const esc = (s) => String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const uid = (p) => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 6);
   const sum = (arr, f) => arr.reduce((a, x) => a + (f ? f(x) : x), 0);
-  const round2 = (n) => Math.round((+n || 0) * 100) / 100;
+  const round2 = (n) => Math.round(+((+n || 0) * 100).toPrecision(12)) / 100; // toPrecision: 6.175*100 = 617.4999… would round down
   const pad = (n) => String(n).padStart(2, '0');
 
   // dates are plain "YYYY-MM-DD" strings in local time
@@ -45,8 +45,19 @@
   function normalize(d) {
     const base = emptyDb();
     d.workers = d.workers || []; d.events = d.events || []; d.shifts = d.shifts || []; d.payments = d.payments || [];
+    // drop records a hand-edited / broken backup could contain that would crash every view
+    const isDate = (x) => /^\d{4}-\d{2}-\d{2}$/.test(x); const ok = (x) => x && typeof x === 'object' && x.id;
+    ['workers', 'events', 'shifts', 'payments'].forEach((k) => { if (!Array.isArray(d[k])) d[k] = []; });
+    d.workers = d.workers.filter(ok); d.events = d.events.filter((e) => ok(e) && isDate(e.startDate) && isDate(e.endDate));
+    d.shifts = d.shifts.filter((s) => ok(s) && isDate(s.date)); d.payments = d.payments.filter(ok);
+    d.payments.forEach((p) => { p.paidAt = String(p.paidAt || ''); p.workerName = String(p.workerName ?? ''); });
     d.settings = { ...base.settings, ...(d.settings || {}) };
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d.settings.periodAnchor)) d.settings.periodAnchor = base.settings.periodAnchor;
+    d.settings.currency = safeCurrency(d.settings.currency);
+    d.workers.forEach((w) => { w.name = String(w.name ?? ''); w.email = String(w.email ?? ''); w.phone = String(w.phone ?? ''); });
     d.events.forEach((e) => { e.rateMode = e.rateMode === 'day' ? 'day' : 'hour'; e.rate = +e.rate || 0; e.dayRates = e.dayRates || {}; });
+    d.events.forEach((e) => { e.crewNeeded = Math.max(0, +e.crewNeeded || 0); e.crewByDay = e.crewByDay && typeof e.crewByDay === 'object' ? e.crewByDay : {}; }); // FEATURES
+    d.teams = Array.isArray(d.teams) ? d.teams.filter((t) => t && Array.isArray(t.workerIds)) : []; // FEATURES: saved crews
     d.workers.forEach((w) => { w.type = w.type === 'perm' ? 'perm' : 'temp'; if (w.type === 'temp') { w.rate = 0; w.rateType = 'hour'; } });
     // give old payments a frozen snapshot of their lines so history survives deletes
     const sm = new Map(d.shifts.map((s) => [s.id, s]));
@@ -56,6 +67,8 @@
     });
     return d;
   }
+  // currency symbol is put straight into HTML by money() — keep it free of markup characters
+  const safeCurrency = (c) => String(c ?? '').replace(/[<>&"'`]/g, '').trim().slice(0, 6) || 'S$';
   function save() {
     try { localStorage.setItem(KEY, JSON.stringify(db)); }
     catch (e) { toast('Could not save — browser storage is blocked or full', 'err'); }
@@ -148,8 +161,9 @@
 
   function clashesFor(shift, list = db.shifts) {
     const a0 = toMin(shift.start), a1 = a0 + shiftMins({ ...shift, breakMins: 0 });
-    return list.filter((o) => o.id !== shift.id && o.workerId === shift.workerId && o.date === shift.date && (() => {
-      const b0 = toMin(o.start), b1 = b0 + shiftMins({ ...o, breakMins: 0 });
+    return list.filter((o) => o.id !== shift.id && o.workerId === shift.workerId && o.date && shift.date && Math.abs(diffDays(shift.date, o.date)) <= 1 && (() => {
+      // compare on one timeline so overnight shifts clash with next-day shifts too
+      const b0 = toMin(o.start) + diffDays(shift.date, o.date) * 1440, b1 = b0 + shiftMins({ ...o, breakMins: 0 });
       return a0 < b1 && b0 < a1;
     })());
   }
@@ -166,21 +180,27 @@
   function openModal({ title, body, foot = '', wide = false, onMount }) {
     const ov = document.createElement('div');
     ov.className = 'overlay';
-    ov.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true">
-      <div class="modal-head"><h3>${title}</h3><button class="x" data-close aria-label="Close">✕</button></div>
+    const hid = 'mh' + (++modalN);
+    ov.innerHTML = `<div class="modal ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" aria-labelledby="${hid}">
+      <div class="modal-head"><h3 id="${hid}">${title}</h3><button class="x" data-close aria-label="Close">✕</button></div>
       <div class="modal-body">${body}</div>
       ${foot ? `<div class="modal-foot">${foot}</div>` : ''}
     </div>`;
-    const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); };
-    const onKey = (e) => { if (e.key === 'Escape') close(); };
+    const opener = document.activeElement;
+    const close = () => { ov.remove(); document.removeEventListener('keydown', onKey); if (opener && document.body.contains(opener) && !$('#modalRoot').children.length) opener.focus({ preventScroll: true }); };
+    const onKey = (e) => {
+      if (ov !== $('#modalRoot').lastElementChild) return; // only the top-most popup reacts
+      if (e.key === 'Escape') close();
+      else modalEnter(e, ov);
+    };
     ov.addEventListener('mousedown', (e) => { if (e.target === ov) close(); });
     ov.addEventListener('click', (e) => { if (e.target.closest('[data-close]')) close(); });
     document.addEventListener('keydown', onKey);
     $('#modalRoot').appendChild(ov);
-    labelTables(ov);
+    labelTables(ov); a11yClickables(ov); fitTables(ov);
     const m = { el: ov.querySelector('.modal'), close };
     onMount && onMount(m);
-    const first = ov.querySelector('input:not([type=checkbox]),select,textarea');
+    const first = ov.querySelector('input:not([type=checkbox]):not([type=hidden]),select,textarea') || ov.querySelector('[data-autofocus]');
     first && setTimeout(() => first.focus(), 30);
     return m;
   }
@@ -191,7 +211,7 @@
       const m = openModal({
         title,
         body: `<p style="margin:4px 0 6px">${message}</p>`,
-        foot: `<button class="btn" data-close>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok>${ok}</button>`,
+        foot: `<button class="btn" data-close ${danger ? 'data-autofocus' : ''}>Cancel</button><button class="btn ${danger ? 'danger' : 'primary'}" data-ok ${danger ? '' : 'data-autofocus'}>${ok}</button>`,
         onMount: (m) => m.el.querySelector('[data-ok]').addEventListener('click', () => { done = true; m.close(); resolve(true); }),
       });
       const obs = new MutationObserver(() => { if (!document.body.contains(m.el)) { obs.disconnect(); if (!done) resolve(false); } });
@@ -200,6 +220,47 @@
   }
 
   const formData = (root) => Object.fromEntries($$('[name]', root).map((el) => [el.name, el.type === 'checkbox' ? el.checked : el.value.trim()]));
+
+  /* ---------------- UI/UX helpers ---------------- */
+  let modalN = 0;
+  // Enter in a popup's text field presses its main button (not in textareas, searches or name pickers)
+  function modalEnter(e, ov) {
+    if (e.key !== 'Enter' || e.shiftKey || e.isComposing) return;
+    const t = e.target;
+    if (t.tagName !== 'INPUT' || ['checkbox', 'radio', 'button', 'submit', 'file'].includes(t.type) || t.list || t.classList.contains('search')) return;
+    const btn = ov.querySelector('[data-save]') || ov.querySelector('[data-ok]');
+    if (btn && !btn.disabled) { e.preventDefault(); btn.click(); }
+  }
+  // Make div/span/tr "buttons" reachable by keyboard and label icon-only buttons
+  function a11yClickables(root) {
+    $$('[data-act]:not(button):not(a):not(input):not(select), .chip[data-d], .chip[data-c]', root).forEach((el) => {
+      if (el.parentElement.closest('button, a')) return; // never nest a control inside a button
+      if (!el.hasAttribute('tabindex')) el.tabIndex = 0;
+      if (!el.hasAttribute('role')) el.setAttribute('role', 'button');
+    });
+    $$('button[title]:not([aria-label])', root).forEach((b) => b.setAttribute('aria-label', b.title));
+  }
+  // Tables that fit their card stop being a scroll box, so their sticky header works; wide ones keep scrolling sideways
+  function fitTables(root = document) {
+    $$('.table-wrap', root).forEach((t) => { t.classList.remove('fits'); if (t.scrollWidth <= t.clientWidth + 1) t.classList.add('fits'); });
+  }
+  let fitT; window.addEventListener('resize', () => { clearTimeout(fitT); fitT = setTimeout(fitTables, 150); });
+  // Show a validation message under the field (plus a toast) and focus it
+  function invalid(root, name, msg) {
+    const inp = root.querySelector(`[name="${name}"]`);
+    const field = inp && inp.closest('.field');
+    if (field) {
+      field.classList.add('invalid');
+      let er = field.querySelector('.field-err');
+      if (!er) { er = document.createElement('span'); er.className = 'field-err'; er.setAttribute('role', 'alert'); field.appendChild(er); }
+      er.textContent = msg;
+      inp.setAttribute('aria-invalid', 'true');
+      inp.focus();
+      const clear = () => { field.classList.remove('invalid'); er.remove(); inp.removeAttribute('aria-invalid'); inp.removeEventListener('input', clear); };
+      inp.addEventListener('input', clear);
+    }
+    toast(msg, 'err');
+  }
 
   /* ---------------- state & routing ---------------- */
   const state = {
@@ -236,12 +297,12 @@
 
   function render() {
     const { view, arg } = route();
-    $$('#nav a').forEach((a) => a.classList.toggle('active', a.dataset.view === (view === 'event' ? 'events' : view)));
+    $$('#nav a').forEach((a) => { const on = a.dataset.view === (view === 'event' ? 'events' : view); a.classList.toggle('active', on); on ? a.setAttribute('aria-current', 'page') : a.removeAttribute('aria-current'); });
     $('#moreBtn')?.classList.toggle('active', ['staff', 'paid', 'settings'].includes(view));
     const app = $('#app');
     const views = { dashboard: viewDashboard, workers: () => viewWorkers('temp'), staff: () => viewWorkers('perm'), events: viewEvents, event: viewEvent, calendar: viewCalendar, payroll: viewPayroll, paid: viewPaid, settings: viewSettings };
     app.innerHTML = (views[view] || viewDashboard)(arg);
-    labelTables(app);
+    labelTables(app); a11yClickables(app); fitTables(app);
     $('#todayLabel').textContent = 'Today · ' + fmtDow(today());
   }
 
@@ -285,6 +346,7 @@
     if (clashCount) out.push({ lvl: 'danger', ico: '🔁', title: `${clashCount} double-booking${clashCount === 1 ? '' : 's'} in the next 2 weeks`, text: 'A worker is booked on overlapping shifts. Check the calendar.', btn: [['Calendar', 'go', 'calendar']] });
     const noContact = db.workers.filter((w) => !w.phone && !w.email).length;
     if (noContact) out.push({ lvl: 'info', ico: '📇', title: `${noContact} worker${noContact === 1 ? '' : 's'} with no phone or email`, text: 'Add contact details so you can reach them.', btn: [['Workers', 'go', 'workers']] });
+    out.push(...fxAlerts()); // FEATURES: understaffed days
     const order = { danger: 0, warn: 1, ok: 2, info: 3 };
     return out.sort((a, b) => order[a.lvl] - order[b.lvl]);
   }
@@ -322,7 +384,7 @@
           <div class="alert ${a.lvl}">
             <div class="a-ico">${a.ico}</div>
             <div class="a-body"><div class="a-title">${esc(a.title)}</div><div class="a-text">${esc(a.text)}</div></div>
-            <div class="a-actions">${a.btn.map(([l, act, arg]) => `<button class="btn small ${act === 'del-event' ? 'danger' : ''}" data-act="${act}" data-arg="${esc(arg)}">${l}</button>`).join('')}</div>
+            <div class="a-actions">${a.btn.map(([l, act, arg], i) => `<button class="btn small ${act === 'del-event' ? 'danger' : (a.lvl === 'danger' && i === 0 ? 'primary' : '')}" data-act="${act}" data-arg="${esc(arg)}">${l}</button>`).join('')}</div>
           </div>`).join('')}</div>` : `<div class="empty"><div class="big">✅</div>All clear — nothing needs you right now.</div>`}
       </section>
 
@@ -433,7 +495,7 @@
         <div class="pager"><span>Showing ${state.wpage * PAGE_SIZE + 1}–${Math.min(list.length, (state.wpage + 1) * PAGE_SIZE)} of ${list.length}</span>
           <span><button class="btn small" data-act="wpage" data-arg="-1" ${state.wpage === 0 ? 'disabled' : ''}>‹ Prev</button>
           <button class="btn small" data-act="wpage" data-arg="1" ${state.wpage >= pages - 1 ? 'disabled' : ''}>Next ›</button></span></div>`
-        : `<div class="empty"><div class="big">🔍</div>${pool.length ? 'No one matches that search.' : perm ? 'No perm staff yet.' : 'No temp workers yet. Add one or import a CSV.'}</div>`}
+        : `<div class="empty"><div class="big">🔍</div>${pool.length ? `No one matches “${esc(state.wq)}”.<br><button class="btn small mt" data-act="wsearch-clear">Clear search</button>` : `${perm ? 'No perm staff yet.' : 'No temp workers yet. Add one or import a CSV.'}<br><button class="btn small primary mt" data-act="new-worker" data-arg="${kind}">＋ Add ${perm ? 'perm staff' : 'temp worker'}</button>`}</div>`}
     </section>`;
   }
 
@@ -444,7 +506,7 @@
         <span class="hint" id="typeHint">${perm ? 'Perm staff always get their fixed default rate.' : 'Temp workers have no rate of their own — they get the event rate, or an override you type in.'}</span></div>
       <div class="field full"><label>Full name *</label><input name="name" value="${esc(w.name)}" placeholder="e.g. John Tan" required /></div>
       <div class="field"><label>Email</label><input name="email" type="email" value="${esc(w.email)}" placeholder="john@email.com" /></div>
-      <div class="field"><label>Phone</label><input name="phone" value="${esc(w.phone)}" placeholder="+65 9123 4567" /></div>
+      <div class="field"><label>Phone</label><input name="phone" type="tel" autocomplete="off" value="${esc(w.phone)}" placeholder="+65 9123 4567" /></div>
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Default pay type</label>
         ${rateToggle('rateType', w.rateType === 'day' ? 'day' : 'hour')}</div>
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Default rate (${db.settings.currency}) *</label><input name="rate" type="number" step="0.5" min="0" value="${w.rate ?? ''}" placeholder="13 or 80" /></div>
@@ -455,7 +517,7 @@
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Employment</label>${toggle('employment', w.employment === 'Part-time' ? 'Part-time' : 'Full-time', [['Full-time', 'Full-time'], ['Part-time', 'Part-time']])}</div>
       <div class="field full perm-only" style="${perm ? '' : 'display:none'};margin-top:4px"><label style="color:var(--orange-deep)">Emergency contact</label></div>
       <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Name</label><input name="emergencyName" value="${esc(w.emergencyName)}" placeholder="e.g. Mary Tan" /></div>
-      <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Relationship · Phone</label><div style="display:flex;gap:8px"><input name="emergencyRel" value="${esc(w.emergencyRel)}" placeholder="Mother" style="max-width:110px" /><input name="emergencyPhone" value="${esc(w.emergencyPhone)}" placeholder="+65 9xxx xxxx" /></div></div>
+      <div class="field perm-only" style="${perm ? '' : 'display:none'}"><label>Relationship · Phone</label><div style="display:flex;gap:8px"><input name="emergencyRel" value="${esc(w.emergencyRel)}" placeholder="Mother" style="max-width:110px" /><input name="emergencyPhone" type="tel" value="${esc(w.emergencyPhone)}" placeholder="+65 9xxx xxxx" /></div></div>
       <div class="field full"><label>Notes</label><textarea name="notes" placeholder="Skills, availability, bank / PayNow name…">${esc(w.notes)}</textarea></div>
     </div>`;
   }
@@ -473,12 +535,12 @@
       });
       m.el.querySelector('[data-save]').addEventListener('click', () => {
         const f = formData(m.el);
-        if (!f.name) return toast('Name is required', 'err');
-        if (f.type === 'perm' && !(+f.rate > 0)) return toast('Perm staff need a default rate', 'err');
-        if (f.type === 'perm' && !f.position) return toast('Add a position for perm staff', 'err');
-        if (f.type === 'perm' && f.staffId && db.workers.some((x) => x.id !== id && x.staffId === f.staffId)) return toast('That staff ID is already used', 'err');
-        const dup = db.workers.find((x) => x.id !== id && ((f.email && x.email.toLowerCase() === f.email.toLowerCase()) || (f.phone && x.phone.replace(/\D/g, '') === f.phone.replace(/\D/g, ''))));
-        if (dup) return toast(`${dup.name} already uses that email or phone`, 'err');
+        if (!f.name) return invalid(m.el, 'name', 'Name is required');
+        if (f.type === 'perm' && !(+f.rate > 0)) return invalid(m.el, 'rate', 'Perm staff need a default rate');
+        if (f.type === 'perm' && !f.position) return invalid(m.el, 'position', 'Add a position for perm staff');
+        if (f.type === 'perm' && f.staffId && db.workers.some((x) => x.id !== id && x.staffId === f.staffId)) return invalid(m.el, 'staffId', 'That staff ID is already used');
+        const dup = db.workers.find((x) => x.id !== id && ((f.email && x.email.toLowerCase() === f.email.toLowerCase()) || (f.phone.replace(/\D/g, '') && x.phone.replace(/\D/g, '') === f.phone.replace(/\D/g, ''))));
+        if (dup) return invalid(m.el, f.email && dup.email.toLowerCase() === f.email.toLowerCase() ? 'email' : 'phone', `${dup.name} already uses that ${f.email && dup.email.toLowerCase() === f.email.toLowerCase() ? 'email' : 'phone number'}`);
         const data = { name: f.name, email: f.email, phone: f.phone, type: f.type, rateType: f.type === 'perm' ? f.rateType : 'hour', rate: f.type === 'perm' ? +f.rate : 0, notes: f.notes,
           ...(f.type === 'perm' ? { staffId: f.staffId || nextStaffId(), position: f.position, joinDate: f.joinDate, employment: f.employment, emergencyName: f.emergencyName, emergencyRel: f.emergencyRel, emergencyPhone: f.emergencyPhone } : {}) };
         if (w) Object.assign(w, data);
@@ -538,6 +600,7 @@
         </tbody></table></div>` : '<p class="muted">No payments yet.</p>'}`,
       foot: `<button class="btn danger left" data-act="del-worker" data-arg="${w.id}" data-close>Remove</button>
              <button class="btn" data-act="edit-worker" data-arg="${w.id}" data-close>Edit</button>
+             <button class="btn" data-act="fx-qa" data-arg="${w.id}" data-close>🎪 Add to event</button>
              <button class="btn primary" data-act="new-shift" data-arg="${w.id}" data-close>＋ Book shift</button>`,
     });
   }
@@ -560,8 +623,8 @@
     const rows = parseCSV(text);
     if (rows.length < 2) return toast('CSV looks empty', 'err');
     const head = rows[0].map((h) => h.trim().toLowerCase());
-    const col = (...names) => head.findIndex((h) => names.some((n) => h.includes(n)));
-    const ci = { name: col('name'), email: col('email', 'mail'), phone: col('phone', 'mobile', 'contact', 'hp'), type: col('type'), rate: col('rate', 'pay') };
+    const col = (...names) => { const exact = head.findIndex((h) => names.includes(h)); return exact >= 0 ? exact : head.findIndex((h) => names.some((n) => h.includes(n))); }; // exact header first, so "rate" doesn't pick "rateType"
+    const ci = { name: col('name'), email: col('email', 'mail'), phone: col('phone', 'mobile', 'contact', 'hp'), type: col('type', 'staff type'), rate: col('rate', 'pay'), rateType: col('ratetype', 'rate type', 'pay type') };
     if (ci.name < 0) return toast('CSV needs a "name" column', 'err');
     let added = 0, skipped = 0;
     const emails = new Set(db.workers.map((w) => w.email.toLowerCase()).filter(Boolean));
@@ -572,7 +635,7 @@
       const email = g(ci.email), phone = g(ci.phone);
       if ((email && emails.has(email.toLowerCase())) || (phone && phones.has(phone.replace(/\D/g, '')))) { skipped++; return; }
       const perm = /perm/i.test(g(ci.type)) && +g(ci.rate) > 0;
-      db.workers.push({ id: uid('w'), name, email, phone, type: perm ? 'perm' : 'temp', rateType: perm && /day|fix/i.test(g(ci.type)) ? 'day' : 'hour', rate: perm ? +g(ci.rate) : 0, notes: '', createdAt: today() });
+      db.workers.push({ id: uid('w'), name, email, phone, type: perm ? 'perm' : 'temp', rateType: perm && /day|fix/i.test(g(ci.type) + ' ' + (ci.rateType !== ci.type ? g(ci.rateType) : '')) ? 'day' : 'hour', rate: perm ? +g(ci.rate) : 0, notes: '', createdAt: today(), ...(perm ? { staffId: nextStaffId() } : {}) });
       email && emails.add(email.toLowerCase()); phone && phones.add(phone.replace(/\D/g, ''));
       added++;
     });
@@ -629,6 +692,7 @@
         <div class="field"><label>End date *</label><input name="endDate" type="date" value="${v.endDate}" /></div>
         <div class="field"><label>Event pay type</label>${rateToggle('rateMode', v.rateMode === 'day' ? 'day' : 'hour')}</div>
         <div class="field"><label>Event rate (${db.settings.currency}) * <span id="evUnit">${v.rateMode === 'day' ? 'per day' : 'per hour'}</span></label><input name="rate" type="number" step="0.5" min="0" value="${+v.rate || ''}" placeholder="e.g. 13" /></div>
+        <div class="field"><label>Crew needed per day <span class="hint">(optional)</span></label><input name="crewNeeded" type="number" min="0" step="1" value="${+v.crewNeeded || ''}" placeholder="e.g. 12" /></div>
         <span class="hint full" style="margin-top:-6px">Every temp worker on this event gets this rate. Need more on one day? Set a special day rate on the event page. Perm staff keep their own rate.</span>
         ${e ? `<div class="field full"><label style="display:flex;gap:8px;align-items:center;color:var(--text);font-weight:550"><input type="checkbox" name="applyAll" /> Also update this event's unpaid shifts to the new rate (special days and perm staff keep theirs)</label></div>` : ''}
         <div class="field full"><label>Colour</label><div class="chips" id="colorChips">${COLORS.map((c) => `<span class="chip ${c === v.color ? 'on' : ''}" data-c="${c}" style="background:${c};width:30px;height:30px;padding:0;border:3px solid ${c === v.color ? 'var(--text)' : 'transparent'}"></span>`).join('')}</div><input type="hidden" name="color" value="${v.color}" /></div>
@@ -645,10 +709,12 @@
         m.el.querySelector('[name=rateMode]').addEventListener('change', (ev) => { $('#evUnit', m.el).textContent = ev.target.value === 'day' ? 'per day' : 'per hour'; });
         m.el.querySelector('[data-save]').addEventListener('click', () => {
           const f = formData(m.el);
-          if (!f.name || !f.startDate || !f.endDate) return toast('Name and dates are required', 'err');
-          if (f.endDate < f.startDate) return toast('End date is before start date', 'err');
-          if (!(+f.rate > 0)) return toast('Enter the event rate', 'err');
-          const data = { name: f.name, client: f.client, location: f.location, startDate: f.startDate, endDate: f.endDate, color: f.color, notes: f.notes, rateMode: f.rateMode, rate: +f.rate };
+          if (!f.name) return invalid(m.el, 'name', 'Give the event a name');
+          if (!f.startDate) return invalid(m.el, 'startDate', 'Pick a start date');
+          if (!f.endDate) return invalid(m.el, 'endDate', 'Pick an end date');
+          if (f.endDate < f.startDate) return invalid(m.el, 'endDate', 'End date is before start date');
+          if (!(+f.rate > 0)) return invalid(m.el, 'rate', 'Enter the event rate');
+          const data = { name: f.name, client: f.client, location: f.location, startDate: f.startDate, endDate: f.endDate, color: f.color, notes: f.notes, rateMode: f.rateMode, rate: +f.rate, crewNeeded: Math.max(0, Math.round(+f.crewNeeded || 0)) };
           let newId = id, updated = 0;
           if (e) {
             Object.assign(e, data);
@@ -660,7 +726,7 @@
                 if (r.rate) { s.rateType = r.rateType; s.rate = r.rate; updated++; }
               });
             }
-          } else { newId = uid('e'); db.events.push({ id: newId, dayRates: {}, ...data }); }
+          } else { newId = uid('e'); db.events.push({ id: newId, dayRates: {}, crewByDay: {}, ...data }); }
           save(); m.close(); toast(e ? `Event updated${updated ? ` · ${updated} shift(s) re-rated` : ''}` : 'Event created', 'ok');
           if (!e) go('event/' + newId); else render();
         });
@@ -690,7 +756,7 @@
     const crew = groupBy(shifts, (s) => s.workerId);
     const st = eventStatus(e);
     return `
-    <div style="margin:0 4px 10px"><a href="#events" class="btn ghost small">‹ Events</a></div>
+    <nav class="crumbs" aria-label="Breadcrumb"><a href="#events" class="btn ghost small">‹ Events</a><span class="crumb-sep" aria-hidden="true">/</span><span class="crumb-here" aria-current="page" title="${esc(e.name)}">${esc(e.name)}</span></nav>
     <section class="glass event-hero">
       <div class="strip" style="background:${esc(e.color)}"></div>
       <div class="inner">
@@ -709,9 +775,10 @@
           </div>
         </div>
         <div class="head-actions" style="align-self:flex-start">
+          ${fxEventActions(e)}
           <button class="btn" data-act="export-event" data-arg="${e.id}">⬇ Excel</button>
           <button class="btn" data-act="edit-event" data-arg="${e.id}">✎ Edit</button>
-          <button class="btn danger" data-act="del-event" data-arg="${e.id}">🗑</button>
+          <button class="btn danger" data-act="del-event" data-arg="${e.id}" title="Delete event">🗑</button>
           <button class="btn primary" data-act="assign" data-arg="${e.id}">＋ Assign workers</button>
         </div>
       </div>
@@ -722,11 +789,12 @@
         <h2>Shifts by day <span class="count">${shifts.length}</span></h2>
         ${shifts.length ? groupBy(shifts, (s) => s.date).map(([d, ss]) => `
           <div class="day-group"><div class="day-head"><span>${fmtDow(d)} ${e.dayRates?.[d] ? `<span class="pill red">⚡ ${rtText(e.dayRates[d].rateType, e.dayRates[d].rate)}</span>` : ''}</span>
-            <span class="muted">${ss.length} crew · ${money(sum(ss, shiftPay))} <button class="btn small" data-act="day-rate" data-arg="${e.id}|${d}">💲 Rate</button></span></div>
+            <span class="muted">${ss.length} crew · ${money(sum(ss, shiftPay))} <button class="btn small" data-act="day-rate" data-arg="${e.id}|${d}">💲 Rate</button> ${fxDayTools(e, d)}</span></div>
           ${shiftTable(ss, em, { showEvent: false, showDate: false })}</div>`).join('')
         : `<div class="empty"><div class="big">🙋</div>No one assigned yet.<br><button class="btn primary small mt" data-act="assign" data-arg="${e.id}">Assign workers</button></div>`}
       </section>
       <div class="grid" style="align-content:start">
+      ${fxStaffingCard(e, shifts)}
       <section class="card glass">
         <h2>Pay rates <span class="count">tap a day to change it</span></h2>
         <div class="calc-box" style="margin-bottom:10px"><span>Event rate</span><span><b style="font-size:16px">${eventRateText(e)}</b> <button class="btn small" data-act="edit-event" data-arg="${e.id}">Change</button></span></div>
@@ -788,7 +856,7 @@
         m.el.addEventListener('input', calc); m.el.addEventListener('change', calc); calc();
         m.el.querySelector('[data-save]').addEventListener('click', () => {
           const f = formData(m.el);
-          if (!(+f.rate > 0)) return toast('Enter the rate', 'err');
+          if (!(+f.rate > 0)) return invalid(m.el, 'rate', 'Enter the rate');
           e.dayRates[date] = { rateType: f.rateType, rate: +f.rate };
           if (f.apply) unpaid.forEach((s) => { s.rateType = f.rateType; s.rate = +f.rate; });
           save(); m.close(); render();
@@ -818,7 +886,7 @@
         ${showDate ? `<td>${fmtDow(s.date)}</td>` : ''}
         ${showWorker ? `<td><b>${esc(w?.name || 'Removed worker')}</b><span class="sub">${esc(w?.phone || '')}</span></td>` : ''}
         ${showEvent ? `<td>${esc(shiftLabel(s, em))}</td>` : ''}
-        <td>${s.start}–${s.end}${s.breakMins ? `<span class="sub">${s.breakMins}m break · ${shiftHours(s)}h</span>` : `<span class="sub">${shiftHours(s)}h</span>`}${clash ? ' <span class="pill red">Clash</span>' : ''}</td>
+        <td class="t-time">${s.start}–${s.end}${s.breakMins ? `<span class="sub">${s.breakMins}m break · ${shiftHours(s)}h</span>` : `<span class="sub">${shiftHours(s)}h</span>`}${clash ? ' <span class="pill red">Clash</span>' : ''}</td>
         <td class="hide-sm">${rateText(s)}</td>
         <td class="num">${money(shiftPay(s))} ${s.paid ? '<span class="pill green">Paid</span>' : ''}</td>
         <td class="actions">${s.paid ? '' : `<button class="btn icon small" data-act="edit-shift" data-arg="${s.id}" title="Amend">✎</button><button class="btn icon small danger" data-act="del-shift" data-arg="${s.id}" title="Delete">✕</button>`}</td>
@@ -853,12 +921,13 @@
       </div>`,
       foot: `<span class="hint left" id="assignHint"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Assign</button>`,
       onMount: (m) => {
+        const fx = fxAssign(m, e, days, picked, pickedDays, () => draw()); // FEATURES: smart picker
         const picker = $('#picker', m.el); const hint = $('#assignHint', m.el);
         const draw = () => {
           const q = $('#pickSearch', m.el).value.toLowerCase();
-          const list = sorted.filter((w) => !q || (w.name + ' ' + w.phone + ' ' + w.email).toLowerCase().includes(q));
+          const list = fx.filter(sorted.filter((w) => !q || (w.name + ' ' + w.phone + ' ' + w.email).toLowerCase().includes(q)));
           const show = [...list.filter((w) => picked.has(w.id)), ...list.filter((w) => !picked.has(w.id))].slice(0, 150);
-          picker.innerHTML = show.map((w) => `<label><input type="checkbox" data-w="${w.id}" ${picked.has(w.id) ? 'checked' : ''}/> ${esc(w.name)} ${isPerm(w) ? `<span class="pill orange">${PERM_LOGO(14)} Perm · ${rateText(w)}</span>` : ''}<small>${esc(w.phone)}</small></label>`).join('') || '<div class="empty">No match</div>';
+          picker.innerHTML = show.map((w) => `<label><input type="checkbox" data-w="${w.id}" ${picked.has(w.id) ? 'checked' : ''}/> ${esc(w.name)} ${isPerm(w) ? `<span class="pill orange">${PERM_LOGO(14)} Perm · ${rateText(w)}</span>` : ''}${fx.badge(w)}<small>${esc(w.phone)}</small></label>`).join('') || '<div class="empty">No match</div>';
           if (list.length > 150) picker.insertAdjacentHTML('beforeend', `<div class="hint" style="padding:8px 12px">Showing 150 of ${list.length} — search to narrow down</div>`);
           upd();
         };
@@ -877,7 +946,7 @@
           if (!picked.size) return toast('Pick at least one worker', 'err');
           if (!pickedDays.size) return toast('Pick at least one day', 'err');
           if (!f.start || !f.end) return toast('Set start and end time', 'err');
-          if (f.rateMode === 'custom' && !(+f.rate > 0)) return toast('Enter the rate', 'err');
+          if (f.rateMode === 'custom' && !(+f.rate > 0)) return invalid(m.el, 'rate', 'Enter the override rate');
           const wm = workerMap(); let made = 0, dupes = 0, noRate = 0;
           picked.forEach((wid) => pickedDays.forEach((d) => {
             if (db.shifts.some((s) => s.workerId === wid && s.eventId === eventId && s.date === d)) { dupes++; return; }
@@ -959,9 +1028,11 @@
         m.el.querySelector('[data-del]')?.addEventListener('click', async () => { m.close(); await deleteShift(s.id); });
         m.el.querySelector('[data-save]').addEventListener('click', () => {
           const f = formData(m.el); const w = findWorker();
-          if (!w) return toast('Pick a worker from the list', 'err');
-          if (!f.date || !f.start || !f.end) return toast('Date and times are required', 'err');
-          if (!(+f.rate > 0)) return toast('Enter a rate', 'err');
+          if (!w) return invalid(m.el, 'worker', f.worker ? 'No worker with that name — pick one from the list' : 'Pick a worker from the list');
+          if (!f.date) return invalid(m.el, 'date', 'Pick a date');
+          if (!f.start) return invalid(m.el, 'start', 'Set a start time');
+          if (!f.end) return invalid(m.el, 'end', 'Set an end time');
+          if (!(+f.rate > 0)) return invalid(m.el, 'rate', 'Enter a rate');
           const data = { workerId: w.id, eventId: f.eventId || null, task: f.eventId ? '' : f.task, date: f.date, start: f.start, end: f.end, breakMins: +f.breakMins || 0, rateType: f.rateType, rate: +f.rate, notes: f.notes };
           if (s) Object.assign(s, data);
           else db.shifts.push({ id: uid('s'), paid: false, paidAt: null, paymentId: null, ...data });
@@ -983,6 +1054,7 @@
      CALENDAR
      ========================================================= */
   function viewCalendar() {
+    if (state.calWorker && !db.workers.some((w) => w.id === state.calWorker)) state.calWorker = ''; // filtered worker was removed
     const [y, mo] = state.calMonth.split('-').map(Number);
     const first = `${y}-${pad(mo)}-01`;
     const start = mondayOf(first);
@@ -1018,7 +1090,7 @@
           const ss = byDay.get(d) || [];
           const unpaid = ss.some((s) => !s.paid && s.date <= t);
           return `<div class="cell ${d.slice(0, 7) !== state.calMonth ? 'other' : ''} ${d === t ? 'today' : ''}" data-act="day" data-arg="${d}">
-            <div class="num"><span>${parse(d).getDate()}</span>${ss.length ? `<span class="crew">👥${new Set(ss.map((s) => s.workerId)).size}${unpaid ? ' •' : ''}</span>` : ''}</div>
+            <div class="num"><span>${parse(d).getDate()}</span>${ss.length ? `<span class="crew">👥${new Set(ss.map((s) => s.workerId)).size}${unpaid ? ' •' : ''}</span>` : ''}${fxCalFill(d, dayEvs)}</div>
             ${state.calWorker
               ? ss.map((s) => `<div class="wshift">${s.start} ${esc(shiftLabel(s, em))}</div>`).join('')
               : dayEvs.slice(0, 3).map((e) => `<div class="ev" style="background:${esc(e.color)}">${esc(e.name)}</div>`).join('') + (dayEvs.length > 3 ? `<div class="more">+${dayEvs.length - 3} more</div>` : '') +
@@ -1040,7 +1112,7 @@
         ${evs.length ? `<div class="chips" style="margin-bottom:10px">${evs.map((e) => `<span class="chip" data-act="go" data-arg="event/${e.id}" data-close style="border-left:4px solid ${esc(e.color)}">🎪 ${esc(e.name)}</span>`).join('')}</div>` : ''}
         ${ss.length ? groupBy(ss, (s) => shiftLabel(s, em)).map(([lab, list]) => `<div class="day-head"><span>${esc(lab)}</span><span class="muted">${list.length} · ${money(sum(list, shiftPay))}</span></div>${shiftTable(list, em, { showEvent: false, showDate: false })}`).join('')
           : '<div class="empty"><div class="big">🗓️</div>No one booked on this day.</div>'}`,
-      foot: `<button class="btn" data-close>Close</button>${evs.length === 1 ? `<button class="btn" data-act="assign" data-arg="${evs[0].id}" data-close>Assign to ${esc(evs[0].name)}</button>` : ''}<button class="btn primary" data-act="new-shift-date" data-arg="${d}" data-close>＋ Book shift</button>`,
+      foot: `<button class="btn" data-close>Close</button>${ss.some((s) => s.eventId) ? `<button class="btn" data-act="fx-roster" data-arg="|${d}" data-close>📋 Copy roster</button>` : ''}${evs.length === 1 ? `<button class="btn" data-act="assign" data-arg="${evs[0].id}" data-close>Assign to ${esc(evs[0].name)}</button>` : ''}<button class="btn primary" data-act="new-shift-date" data-arg="${d}" data-close>＋ Book shift</button>`,
     });
   }
 
@@ -1065,6 +1137,9 @@
     if (!p) p = periods.find((x) => periodStatus(x).level >= 1) || periods[0];
     if (state.payPeriod !== p.key) { state.payPeriod = p.key; state.paySel = new Set(); state.payOpen = new Set(); }
     const rows = periodWorkerRows(p);
+    // drop selections for workers no longer in this period (shift moved / deleted) so counts + select-all stay right
+    const rowIds = new Set(rows.map((r) => r.wid));
+    state.paySel.forEach((wid) => { if (!rowIds.has(wid)) state.paySel.delete(wid); });
     const st = periodStatus(p);
     const em = eventMap();
     const selTotal = sum(rows.filter((r) => state.paySel.has(r.wid)), (r) => r.amount);
@@ -1077,7 +1152,7 @@
     </div>
 
     <div class="period-tabs">${periods.map((x) => { const s2 = periodStatus(x); return `
-      <button class="period-tab ${x.key === p.key ? 'on' : ''}" data-act="go" data-arg="payroll/${x.key}">
+      <button class="period-tab lvl-${s2.level} ${x.key === p.key ? 'on' : ''}" data-act="go" data-arg="payroll/${x.key}" ${x.key === p.key ? 'aria-current="true"' : ''}>
         <div class="pt-range">${range(x.start, x.end)}</div>
         <div class="pt-sub">${money(sum(x.worked, shiftPay))} · ${s2.text}</div>
       </button>`; }).join('')}</div>
@@ -1091,7 +1166,7 @@
         <div class="right"><div class="muted" style="font-size:12px">PERIOD TOTAL</div><div style="font-size:26px;font-weight:750">${money(sum(rows, (r) => r.amount))}</div></div>
       </div>
       <div class="table-wrap"><table>
-        <thead><tr><th style="width:36px"><input type="checkbox" data-act="pay-all" ${state.paySel.size === rows.length ? 'checked' : ''} title="Select all" /></th>
+        <thead><tr><th style="width:36px"><input type="checkbox" data-act="pay-all" ${rows.length && state.paySel.size === rows.length ? 'checked' : ''} title="Select all" /></th>
           <th>Worker</th><th class="hide-sm">Contact</th><th class="num">Shifts</th><th class="num hide-sm">Hours</th><th class="num">Amount</th><th></th></tr></thead>
         <tbody>${rows.map((r) => `
           <tr>
@@ -1131,6 +1206,7 @@
       foot: `<button class="btn" data-close>Cancel</button><button class="btn primary" data-save>✓ Confirm paid</button>`,
       onMount: (m) => m.el.querySelector('[data-save]').addEventListener('click', () => {
         const f = formData(m.el); const em = eventMap();
+        if (!f.paidAt) return toast('Pick the date it was paid', 'err');
         rows.forEach((r) => {
           const pid = uid('p');
           r.shifts.forEach((s) => { s.paid = true; s.paidAt = f.paidAt; s.paymentId = pid; });
@@ -1268,7 +1344,7 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
   const paymentRows = () => db.payments.slice().sort((a, b) => b.paidAt.localeCompare(a.paidAt)).map((p) => ({ 'Paid on': p.paidAt, Worker: p.workerName, 'Period start': p.periodStart, 'Period end': p.periodEnd, Shifts: (p.lines || []).length, Amount: p.amount, Method: p.method, Reference: p.ref || '' }));
   const paymentLineRows = () => db.payments.flatMap((p) => (p.lines || []).map((l) => ({ 'Paid on': p.paidAt, Worker: p.workerName, Date: l.date, 'Event / task': l.label, Start: l.start, End: l.end, Hours: l.hours, Rate: l.rate, 'Pay type': l.rateType === 'day' ? 'Per day' : 'Per hour', Amount: l.amount, Method: p.method, Reference: p.ref || '' })));
   const outstandingRows = () => outstandingPeriods().flatMap((p) => periodWorkerRows(p).map((r) => ({ 'Period start': p.start, 'Period end': p.end, 'Pay due': p.due, Worker: r.w?.name || 'Removed', Phone: r.w?.phone || '', Email: r.w?.email || '', Shifts: r.shifts.length, Hours: r.hours, Amount: r.amount, Paid: '' })));
-  const eventRows = () => db.events.slice().sort((a, b) => a.startDate.localeCompare(b.startDate)).map((e) => { const ss = db.shifts.filter((s) => s.eventId === e.id); return { Event: e.name, Client: e.client || '', Location: e.location || '', Start: e.startDate, End: e.endDate, 'Event rate': eventRateText(e), 'Special day rates': Object.entries(e.dayRates || {}).map(([d, r]) => `${d}: ${rtText(r.rateType, r.rate)}`).join('; '), Crew: new Set(ss.map((s) => s.workerId)).size, Shifts: ss.length, 'Total cost': round2(sum(ss, shiftPay)), Unpaid: round2(sum(ss.filter((s) => !s.paid), shiftPay)) }; });
+  const eventRows = () => db.events.slice().sort((a, b) => a.startDate.localeCompare(b.startDate)).map((e) => { const ss = db.shifts.filter((s) => s.eventId === e.id); return { Event: e.name, Client: e.client || '', Location: e.location || '', Start: e.startDate, End: e.endDate, 'Event rate': eventRateText(e), 'Special day rates': Object.entries(e.dayRates || {}).map(([d, r]) => `${d}: ${rtText(r.rateType, r.rate)}`).join('; '), 'Crew needed / day': +e.crewNeeded || '', Crew: new Set(ss.map((s) => s.workerId)).size, Shifts: ss.length, 'Total cost': round2(sum(ss, shiftPay)), Unpaid: round2(sum(ss.filter((s) => !s.paid), shiftPay)) }; });
   const stamp = () => today().replace(/-/g, '');
 
   /* =========================================================
@@ -1304,6 +1380,7 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
       case 'worker': showWorker(arg); break;
       case 'wsort': state.wsort = arg; state.wpage = 0; render(); break;
       case 'wpage': state.wpage += +arg; render(); break;
+      case 'wsearch-clear': state.wq = ''; state.wpage = 0; render(); $('#wSearch')?.focus(); break;
       case 'import-csv': $('#csvInput').click(); break;
       case 'new-event': editEvent(); break;
       case 'edit-event': editEvent(arg); break;
@@ -1329,7 +1406,7 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
       case 'save-settings': {
         const f = formData($('#setForm'));
         if (!f.periodAnchor) return toast('Pick a start date', 'err');
-        db.settings = { periodAnchor: f.periodAnchor, payDueDays: Math.max(0, +f.payDueDays || 0), currency: f.currency || 'S$' };
+        db.settings = { ...db.settings, periodAnchor: f.periodAnchor, payDueDays: Math.max(0, +f.payDueDays || 0), currency: safeCurrency(f.currency) };
         save(); render(); toast('Settings saved', 'ok'); break;
       }
       case 'backup': {
@@ -1358,6 +1435,7 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
         { name: 'Temp workers', rows: workerRows('temp') }, { name: 'Perm staff', rows: workerRows('perm') }, { name: 'Events', rows: eventRows() }, { name: 'Shifts', rows: shiftRows(db.shifts) },
         { name: 'Outstanding', rows: outstandingRows() }, { name: 'Paid log', rows: paymentRows() }, { name: 'Paid lines', rows: paymentLineRows() },
       ]); break;
+      default: if (act.startsWith('fx-')) fxAct(act, arg); // FEATURES
     }
   });
 
@@ -1373,7 +1451,10 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
     if (t.id === 'jsonInput' && t.files[0]) {
       t.files[0].text().then(async (txt) => {
         try { const d = JSON.parse(txt); if (!Array.isArray(d.workers)) throw 0;
-          if (await confirmBox(`Restore backup with ${d.workers.length} workers and ${(d.events || []).length} events? This replaces current data.`, { ok: 'Restore', danger: false })) { db = normalize(d); save(); render(); toast('Backup restored', 'ok'); }
+          if (await confirmBox(`Restore backup with ${d.workers.length} workers and ${(d.events || []).length} events? This replaces current data.`, { ok: 'Restore', danger: false })) {
+            const prev = db;
+            try { db = normalize(d); render(); } catch (err) { db = prev; render(); throw err; } // don't save a backup the app can't show
+            save(); render(); toast('Backup restored', 'ok'); }
         } catch (e) { toast('That file is not a valid backup', 'err'); }
       }); t.value = '';
     }
@@ -1388,7 +1469,473 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
     const n = $('#' + t.id); n.focus(); n.setSelectionRange(pos, pos);
   });
 
-  window.addEventListener('hashchange', () => { $('#modalRoot').innerHTML = ''; render(); window.scrollTo({ top: 0 }); });
+  // Enter / Space on a keyboard-reachable card, row, calendar day or chip acts like a click
+  document.addEventListener('keydown', (ev) => {
+    const t = ev.target;
+    if ((ev.key === 'Enter' || ev.key === ' ') && t.getAttribute && t.getAttribute('role') === 'button' && !/^(BUTTON|A|INPUT|SELECT|TEXTAREA)$/.test(t.tagName)) { ev.preventDefault(); t.click(); }
+  });
+
+  // Coming back from an event page to the events list keeps your place in the list
+  const scrollMem = {};
+  window.addEventListener('hashchange', (ev) => {
+    const from = (ev.oldURL.split('#')[1] || '').split('/')[0], to = route().view;
+    if (from) scrollMem[from] = window.scrollY;
+    $('#modalRoot').innerHTML = ''; render();
+    window.scrollTo({ top: from === 'event' && to === 'events' ? (scrollMem.events || 0) : 0 });
+  });
+
+  /* ===== FEATURES: faster assignment ===== */
+  /* Crew targets, smart picker, saved teams, duplicate event, bulk day edit,
+     WhatsApp/Telegram roster copy and quick-assign. Data: e.crewNeeded, e.crewByDay, db.teams. */
+  let fxPending = null; // preset for the next assignWorkers() call
+  const fxShowDow = (s) => parse(s).toLocaleDateString('en-SG', { weekday: 'short', day: 'numeric' });
+  const fxNeeded = (e, d) => { const o = e.crewByDay && e.crewByDay[d]; return o != null && o !== '' ? +o || 0 : +e.crewNeeded || 0; };
+  const fxFilled = (e, d, list = db.shifts) => new Set(list.filter((s) => s.eventId === e.id && s.date === d).map((s) => s.workerId)).size;
+  const fxFillPill = (e, d, list) => { const n = fxNeeded(e, d); if (!n) return ''; const f = fxFilled(e, d, list); return `<span class="pill ${f >= n ? 'green' : f ? 'yellow' : 'red'} fx-fill" title="Crew filled / needed">👥 ${f}/${n}</span>`; };
+  function fxCommonTimes(eid) {
+    const ss = db.shifts.filter((s) => s.eventId === eid); if (!ss.length) return null;
+    const c = new Map(); ss.forEach((s) => { const k = `${s.start}|${s.end}|${+s.breakMins || 0}`; c.set(k, (c.get(k) || 0) + 1); });
+    const [start, end, br] = [...c.entries()].sort((a, b) => b[1] - a[1])[0][0].split('|');
+    return { start, end, breakMins: +br };
+  }
+  function fxCopy(text, okMsg = 'Copied — paste it into WhatsApp or Telegram') {
+    const fallback = () => {
+      const ta = document.createElement('textarea'); ta.value = text; ta.setAttribute('readonly', ''); ta.style.cssText = 'position:fixed;top:0;left:0;opacity:0;';
+      document.body.appendChild(ta); ta.select(); ta.setSelectionRange(0, text.length);
+      let ok = false; try { ok = document.execCommand('copy'); } catch (e) { ok = false; }
+      ta.remove(); toast(ok ? okMsg : 'Could not copy — select the text and copy it by hand', ok ? 'ok' : 'err');
+    };
+    if (navigator.clipboard && window.isSecureContext) navigator.clipboard.writeText(text).then(() => toast(okMsg, 'ok'), fallback);
+    else fallback();
+  }
+
+  /* ---------- dashboard alert + calendar badge ---------- */
+  function fxAlerts() {
+    const t = today(); const out = [];
+    db.events.forEach((e) => {
+      if (e.endDate < t || e.startDate > addDays(t, 7)) return;
+      const short = eventDays(e).filter((d) => d >= t && d <= addDays(t, 7)).map((d) => ({ d, n: fxNeeded(e, d), f: fxFilled(e, d) })).filter((x) => x.n && x.f < x.n);
+      if (!short.length) return;
+      const gap = sum(short, (x) => x.n - x.f);
+      out.push({ lvl: diffDays(t, short[0].d) <= 2 ? 'danger' : 'warn', ico: '🧩', title: `${e.name} is short ${gap} crew over ${daysWord(short.length)}`,
+        text: short.slice(0, 4).map((x) => `${fxShowDow(x.d)} ${x.f}/${x.n}`).join(' · ') + (short.length > 4 ? ` · +${short.length - 4} more` : ''),
+        btn: [['Fill crew', 'fx-assign-day', `${e.id}|${short[0].d}`], ['Open', 'go', 'event/' + e.id]] });
+    });
+    return out;
+  }
+  function fxCalFill(d, dayEvs) {
+    if (state.calWorker) return '';
+    let n = 0, f = 0; dayEvs.forEach((e) => { const k = fxNeeded(e, d); if (k) { n += k; f += fxFilled(e, d); } });
+    return n ? `<span class="fx-calfill ${f >= n ? 'ok' : 'short'}" title="Crew filled / needed">${f}/${n}</span>` : '';
+  }
+
+  /* ---------- event page hooks ---------- */
+  const fxEventActions = (e) => `<button class="btn" data-act="fx-roster" data-arg="${e.id}|">📋 Copy roster</button><button class="btn" data-act="fx-dup" data-arg="${e.id}">⧉ Duplicate</button>`;
+  const fxDayTools = (e, d) => `${fxFillPill(e, d)} <button class="btn small" data-act="fx-day" data-arg="${e.id}|${d}" title="Day actions: copy roster, bulk edit, copy crew">⋯ Day</button>`;
+  function fxStaffingCard(e, shifts) {
+    const t = today(); const days = eventDays(e);
+    const rows = days.map((d) => {
+      const n = fxNeeded(e, d), f = fxFilled(e, d, shifts);
+      const pct = n ? Math.min(100, Math.round(f / n * 100)) : 0;
+      return `<div class="row-item fx-staff-row ${d < t ? 'fx-past' : ''}">
+        <div class="grow"><div class="title" style="font-weight:560">${fmtDow(d)}</div>
+          ${n ? `<div class="fx-bar"><i class="${f >= n ? 'ok' : f ? 'mid' : 'low'}" style="width:${pct}%"></i></div>` : `<div class="meta">${f} crew</div>`}</div>
+        ${n ? `<b class="fx-count ${f >= n ? 'ok' : 'short'}">${f}/${n}</b>` : ''}
+        <button class="btn small icon" data-act="fx-assign-day" data-arg="${e.id}|${d}" title="Add crew to this day">＋</button>
+        <button class="btn small icon" data-act="fx-day" data-arg="${e.id}|${d}" title="Day actions">⋯</button></div>`;
+    }).join('');
+    const need = sum(days, (d) => fxNeeded(e, d)); const fill = sum(days, (d) => Math.min(fxNeeded(e, d), fxFilled(e, d, shifts)));
+    return `<section class="card glass fx-staffing">
+      <h2>Staffing <span class="count">${need ? `${fill}/${need} filled` : 'no target set'}</span></h2>
+      <div class="calc-box" style="margin-bottom:8px"><span>Crew needed</span><span><b style="font-size:16px">${+e.crewNeeded ? `${e.crewNeeded} / day` : '—'}</b>${Object.keys(e.crewByDay || {}).length ? ` <span class="pill orange">${Object.keys(e.crewByDay).length} custom day(s)</span>` : ''} <button class="btn small" data-act="fx-need" data-arg="${e.id}">${+e.crewNeeded || Object.keys(e.crewByDay || {}).length ? 'Change' : 'Set'}</button></span></div>
+      <div class="list fx-staff-list">${rows}</div></section>`;
+  }
+
+  /* ---------- crew needed editor ---------- */
+  function fxCrewNeeded(eid) {
+    const e = db.events.find((x) => x.id === eid); if (!e) return;
+    const days = eventDays(e);
+    openModal({
+      title: `Crew needed · ${esc(e.name)}`,
+      body: `<div class="form">
+        <div class="field full"><label>Crew needed every day</label><input name="fxAll" type="number" min="0" step="1" value="${+e.crewNeeded || ''}" placeholder="e.g. 12" /><span class="hint">Shows "filled 8/12" on the event, calendar and dashboard. Leave a day below blank to use this number.</span></div>
+        <div class="field full"><label>Different number on some days <span class="hint">(optional)</span></label>
+          <div class="fx-need-grid">${days.map((d) => `<label><span>${fmtDow(d)}</span><input type="number" min="0" step="1" data-fxd="${d}" value="${e.crewByDay?.[d] ?? ''}" placeholder="${+e.crewNeeded || '—'}" /></label>`).join('')}</div></div>
+      </div>`,
+      foot: `<button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save</button>`,
+      onMount: (m) => {
+        const all = m.el.querySelector('[name=fxAll]');
+        all.addEventListener('input', () => $$('[data-fxd]', m.el).forEach((i) => { i.placeholder = all.value || '—'; }));
+        m.el.querySelector('[data-save]').addEventListener('click', () => {
+          e.crewNeeded = Math.max(0, Math.round(+all.value || 0));
+          e.crewByDay = {};
+          $$('[data-fxd]', m.el).forEach((i) => { if (i.value !== '' && +i.value !== e.crewNeeded) e.crewByDay[i.dataset.fxd] = Math.max(0, Math.round(+i.value || 0)); });
+          save(); m.close(); render(); toast('Crew targets saved', 'ok');
+        });
+      },
+    });
+  }
+
+  /* ---------- smart picker (hooked into assignWorkers) ---------- */
+  function fxAssign(m, e, days, picked, pickedDays, redraw) {
+    const pre = fxPending; fxPending = null;
+    const em = eventMap(); const t = today(); const ck = (e.client || '').trim().toLowerCase();
+    const byW = new Map(groupBy(db.shifts, (s) => s.workerId));
+    const info = new Map();
+    db.workers.forEach((w) => {
+      const ss = byW.get(w.id) || [];
+      const past = ss.filter((s) => s.date <= t);
+      info.set(w.id, { last: past.reduce((a, s) => (s.date > a ? s.date : a), ''), client: ck ? ss.filter((s) => s.eventId && s.eventId !== e.id && (em.get(s.eventId)?.client || '').trim().toLowerCase() === ck).length : 0 });
+    });
+    const st = { show: 'all', type: 'all', sort: 'best' };
+    const el = (n) => m.el.querySelector(`[name=${n}]`);
+    // default call time: preset → this event's most common times
+    const times = pre?.start ? pre : fxCommonTimes(e.id);
+    if (times) { el('start').value = times.start; el('end').value = times.end; el('breakMins').value = times.breakMins || 0; }
+    if (pre) {
+      (pre.workerIds || []).forEach((id) => picked.add(id));
+      if (pre.days && pre.days.length) { pickedDays.clear(); pre.days.filter((d) => days.includes(d)).forEach((d) => pickedDays.add(d)); }
+      $$('#dayChips .chip', m.el).forEach((c) => c.classList.toggle('on', pickedDays.has(c.dataset.d)));
+    }
+    // filled/needed on each day chip
+    $$('#dayChips .chip', m.el).forEach((c) => { const n = fxNeeded(e, c.dataset.d); if (n) c.insertAdjacentHTML('beforeend', ` <small class="fx-chipfill">${fxFilled(e, c.dataset.d)}/${n}</small>`); });
+
+    const status = (wid) => {
+      const start = el('start').value, end = el('end').value; const r = { busy: [], on: 0 };
+      if (!start || !end) return r;
+      pickedDays.forEach((d) => {
+        const mine = (byW.get(wid) || []).filter((s) => s.date === d);
+        if (mine.some((s) => s.eventId === e.id)) { r.on++; return; }
+        const c = clashesFor({ id: null, workerId: wid, date: d, start, end }, mine);
+        if (c.length) r.busy.push({ d, s: c[0] });
+      });
+      return r;
+    };
+    const period = () => periodOf([...pickedDays].sort()[0] || days[0]);
+    const periodCount = (wid, p) => (byW.get(wid) || []).filter((s) => s.date >= p.start && s.date <= p.end).length;
+
+    const teamChips = () => (db.teams || []).map((tm) => `<span class="chip fx-team" data-fx-team="${tm.id}" title="Add ${tm.workerIds.length} people">👥 ${esc(tm.name)} <small>${tm.workerIds.length}</small><b class="fx-x" data-fx-del="${tm.id}" title="Delete team">×</b></span>`).join('');
+    const sourceOpts = () => {
+      const dayOpts = groupBy(db.shifts.filter((s) => s.eventId === e.id), (s) => s.date).sort((a, b) => a[0].localeCompare(b[0]))
+        .map(([d, ss]) => `<option value="day|${d}">Same crew as ${fmtDow(d)} (${new Set(ss.map((s) => s.workerId)).size})</option>`).join('');
+      const evOpts = db.events.filter((x) => x.id !== e.id).sort((a, b) => b.startDate.localeCompare(a.startDate)).map((x) => {
+        const n = new Set(db.shifts.filter((s) => s.eventId === x.id).map((s) => s.workerId)).size;
+        return n ? `<option value="ev|${x.id}">${esc(x.name)} · ${fmt(x.startDate)} (${n})</option>` : '';
+      }).join('');
+      return `<option value="">Copy crew from…</option>${dayOpts ? `<optgroup label="This event">${dayOpts}</optgroup>` : ''}${evOpts ? `<optgroup label="Other events">${evOpts}</optgroup>` : ''}`;
+    };
+    $('#pickSearch', m.el).insertAdjacentHTML('afterend', `
+      <div class="fx-pickbar">
+        <div class="seg" data-fxseg="show">${[['all', 'All'], ['free', 'Free'], ['client', 'Client regulars'], ['recent', 'Worked recently']].map(([k, l]) => `<button type="button" class="${k === 'all' ? 'on' : ''}" data-fxv="${k}">${l}</button>`).join('')}</div>
+        <div class="seg" data-fxseg="type">${[['all', 'Everyone'], ['temp', 'Temp'], ['perm', 'Perm']].map(([k, l]) => `<button type="button" class="${k === 'all' ? 'on' : ''}" data-fxv="${k}">${l}</button>`).join('')}</div>
+        <select class="fx-sort" id="fxSort" aria-label="Sort"><option value="best">Sort: best fit</option><option value="name">Sort: A–Z</option><option value="fewest">Sort: fewest shifts this fortnight</option><option value="recent">Sort: worked most recently</option><option value="client">Sort: most shifts for this client</option></select>
+      </div>
+      <div class="fx-pickacts">
+        <button type="button" class="btn small" id="fxAll">✓ Select all shown</button>
+        <button type="button" class="btn small ghost" id="fxNone">Clear</button>
+        <select class="fx-sort" id="fxFrom">${sourceOpts()}</select>
+        <button type="button" class="btn small" id="fxSaveTeam">＋ Save as team</button>
+      </div>
+      <div class="chips fx-teams" id="fxTeams">${teamChips()}</div>
+      <div class="hint fx-warn" id="fxWarn"></div>`);
+    let shown = [];
+    const warn = () => {
+      let busy = 0; picked.forEach((id) => { if (status(id).busy.length) busy++; });
+      $('#fxWarn', m.el).innerHTML = busy ? `<span class="pill red">⚠ ${busy} selected ${busy === 1 ? 'is' : 'are'} already booked elsewhere on a picked day</span>` : '';
+    };
+    const later = () => setTimeout(() => { redraw(); }, 0);
+    m.el.addEventListener('click', (ev) => {
+      const seg = ev.target.closest('[data-fxseg] [data-fxv]');
+      if (seg) { const box = seg.parentElement; $$('[data-fxv]', box).forEach((b) => b.classList.toggle('on', b === seg)); st[box.dataset.fxseg] = seg.dataset.fxv; redraw(); return; }
+      const del = ev.target.closest('[data-fx-del]');
+      if (del) { ev.stopPropagation(); const tm = db.teams.find((x) => x.id === del.dataset.fxDel); confirmBox(`Delete the saved team <b>${esc(tm?.name)}</b>? Nobody is removed from shifts.`, { ok: 'Delete team' }).then((ok) => { if (!ok) return; db.teams = db.teams.filter((x) => x !== tm); save(); $('#fxTeams', m.el).innerHTML = teamChips(); }); return; }
+      const team = ev.target.closest('[data-fx-team]');
+      if (team) { const tm = db.teams.find((x) => x.id === team.dataset.fxTeam); const ids = (tm?.workerIds || []).filter((id) => info.has(id)); ids.forEach((id) => picked.add(id)); redraw(); toast(`Added ${ids.length} from ${tm.name}`, 'ok'); return; }
+      if (ev.target.closest('#dayChips [data-d], #allDays')) later();
+    });
+    $('#fxSort', m.el).addEventListener('change', (ev) => { st.sort = ev.target.value; redraw(); });
+    $('#fxFrom', m.el).addEventListener('change', (ev) => {
+      const [kind, v] = ev.target.value.split('|'); if (!kind) return;
+      const ids = new Set(db.shifts.filter((s) => (kind === 'day' ? s.eventId === e.id && s.date === v : s.eventId === v)).map((s) => s.workerId).filter((id) => info.has(id)));
+      ids.forEach((id) => picked.add(id)); ev.target.value = ''; redraw(); toast(`Added ${ids.size} people`, 'ok');
+    });
+    $('#fxAll', m.el).addEventListener('click', () => { shown.forEach((w) => picked.add(w.id)); redraw(); });
+    $('#fxNone', m.el).addEventListener('click', () => { picked.clear(); redraw(); });
+    $('#fxSaveTeam', m.el).addEventListener('click', () => {
+      if (!picked.size) return toast('Select some people first', 'err');
+      openModal({
+        title: 'Save as team',
+        body: `<div class="form"><div class="field full"><label>Team name</label><input name="fxTeamName" placeholder="e.g. ${esc((e.client || e.name).split(' ')[0])} core ${picked.size}" value="" /><span class="hint">${picked.size} people · load them in one tap next time.</span></div></div>`,
+        foot: `<button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Save team</button>`,
+        onMount: (m2) => {
+          const go2 = () => {
+            const name = m2.el.querySelector('[name=fxTeamName]').value.trim() || m2.el.querySelector('[name=fxTeamName]').placeholder.replace(/^e\.g\. /, '');
+            const ex = db.teams.find((x) => x.name.toLowerCase() === name.toLowerCase());
+            if (ex) ex.workerIds = [...picked]; else db.teams.push({ id: uid('t'), name, workerIds: [...picked], createdAt: today() });
+            save(); m2.close(); $('#fxTeams', m.el).innerHTML = teamChips(); toast(`${ex ? 'Updated' : 'Saved'} team “${name}”`, 'ok');
+          };
+          m2.el.querySelector('[data-save]').addEventListener('click', go2);
+          m2.el.querySelector('[name=fxTeamName]').addEventListener('keydown', (k) => { if (k.key === 'Enter') go2(); });
+        },
+      });
+    });
+    ['start', 'end'].forEach((n) => el(n).addEventListener('change', later));
+    $('#picker', m.el).addEventListener('change', () => setTimeout(warn, 0));
+
+    return {
+      filter(list) {
+        const p = period(); const cache = new Map(); const S = (id) => { if (!cache.has(id)) cache.set(id, status(id)); return cache.get(id); };
+        let out = list.filter((w) => {
+          if (st.type !== 'all' && w.type !== st.type) return false;
+          if (st.show === 'free') { const s = S(w.id); return !s.busy.length && s.on < pickedDays.size; }
+          if (st.show === 'client') return info.get(w.id)?.client > 0;
+          if (st.show === 'recent') { const l = info.get(w.id)?.last; return l && diffDays(l, t) <= 30; }
+          return true;
+        });
+        const nm = (a, b) => a.name.localeCompare(b.name);
+        const by = {
+          name: nm,
+          fewest: (a, b) => periodCount(a.id, p) - periodCount(b.id, p) || nm(a, b),
+          recent: (a, b) => (info.get(b.id)?.last || '').localeCompare(info.get(a.id)?.last || '') || nm(a, b),
+          client: (a, b) => (info.get(b.id)?.client || 0) - (info.get(a.id)?.client || 0) || nm(a, b),
+          best: (a, b) => { const sa = S(a.id), sb = S(b.id); const ra = sa.busy.length ? 2 : sa.on && sa.on >= pickedDays.size ? 1 : 0, rb = sb.busy.length ? 2 : sb.on && sb.on >= pickedDays.size ? 1 : 0;
+            return ra - rb || (info.get(b.id)?.client || 0) - (info.get(a.id)?.client || 0) || (info.get(b.id)?.last || '').localeCompare(info.get(a.id)?.last || '') || nm(a, b); },
+        };
+        out = out.slice().sort(by[st.sort] || nm);
+        shown = out.slice(0, 150);
+        setTimeout(warn, 0);
+        this._S = S;
+        return out;
+      },
+      badge(w) {
+        if (!pickedDays.size) return '';
+        const s = (this._S || status)(w.id); const i = info.get(w.id) || {};
+        const star = i.client ? `<span class="pill orange fx-mini" title="${i.client} shift(s) for ${esc(e.client)} before">★ ${i.client}</span>` : '';
+        if (s.busy.length) return `${star}<span class="pill red fx-busy" title="${esc(s.busy.map((b) => `${fmtDow(b.d)}: ${shiftLabel(b.s, em)} ${b.s.start}–${b.s.end}`).join('\n'))}">Busy ${s.busy.slice(0, 2).map((b) => fxShowDow(b.d)).join(', ')}${s.busy.length > 2 ? '…' : ''}</span>`;
+        if (s.on && s.on >= pickedDays.size) return `${star}<span class="pill grey fx-on">Already on</span>`;
+        return `${star}<span class="pill green fx-free">${s.on ? `Free ${pickedDays.size - s.on}/${pickedDays.size}` : 'Free'}</span>`;
+      },
+    };
+  }
+  function fxAssignPreset(eid, preset) { fxPending = preset; assignWorkers(eid); }
+
+  /* ---------- day action sheet ---------- */
+  function fxDayMenu(eid, d) {
+    const e = db.events.find((x) => x.id === eid); if (!e) return;
+    const n = fxFilled(e, d), need = fxNeeded(e, d);
+    const item = (act, arg, ico, l, sub) => `<button class="row-item" data-act="${act}" data-arg="${esc(arg)}" data-close><span class="more-ico">${ico}</span><span class="grow" style="text-align:left"><span class="title">${l}</span>${sub ? `<span class="meta" style="display:block">${sub}</span>` : ''}</span><span class="muted">›</span></button>`;
+    openModal({
+      title: `${fmtDow(d)} · ${esc(e.name)}`,
+      body: `<p class="muted" style="margin:0 0 6px">${n} crew${need ? ` of ${need} needed` : ''}</p><div class="list more-list">
+        ${item('fx-roster', `${eid}|${d}`, '📋', 'Copy roster for WhatsApp / Telegram', 'Event, venue, call time, names + times')}
+        ${item('fx-phones', `${eid}|${d}`, '☎️', 'Copy phone numbers', `${n} people on this day`)}
+        ${item('fx-assign-day', `${eid}|${d}`, '＋', 'Add crew to this day', need && n < need ? `${need - n} more needed` : 'Opens the smart picker')}
+        ${item('fx-bulk', `${eid}|${d}`, '✎', 'Bulk edit / copy to other days', 'Change times, rate or delete several shifts; repeat this crew on other days')}
+        ${item('fx-need', eid, '🧩', 'Set crew needed', need ? `Now ${need}` : 'Not set')}
+        ${item('day-rate', `${eid}|${d}`, '💲', 'Special rate for this day', e.dayRates?.[d] ? rtText(e.dayRates[d].rateType, e.dayRates[d].rate) : eventRateText(e))}
+      </div>`,
+    });
+  }
+
+  /* ---------- bulk edit / copy a day's shifts ---------- */
+  function fxBulkDay(eid, d) {
+    const e = db.events.find((x) => x.id === eid); if (!e) return;
+    const wm = workerMap();
+    const ss = db.shifts.filter((s) => s.eventId === eid && s.date === d).sort((a, b) => (a.start + (wm.get(a.workerId)?.name || '')).localeCompare(b.start + (wm.get(b.workerId)?.name || '')));
+    if (!ss.length) { toast('No shifts on this day yet — add crew first', 'err'); return fxAssignPreset(eid, { days: [d] }); }
+    const others = eventDays(e).filter((x) => x !== d);
+    const sel = new Set(ss.filter((s) => !s.paid).map((s) => s.id)); const copyDays = new Set();
+    openModal({
+      title: `Bulk edit · ${fmtDow(d)}`, wide: true,
+      body: `<div class="form">
+        <div class="field full"><label>Shifts <span class="pill orange" id="fxBCount"></span> <button type="button" class="btn small ghost" id="fxBAll">All</button><button type="button" class="btn small ghost" id="fxBNone">None</button></label>
+          <div class="picker" id="fxBList">${ss.map((s) => `<label class="${s.paid ? 'fx-paid' : ''}"><input type="checkbox" data-s="${s.id}" ${sel.has(s.id) ? 'checked' : ''} ${s.paid ? 'disabled' : ''}/> ${esc(wm.get(s.workerId)?.name || 'Removed worker')} ${s.paid ? '<span class="pill green">Paid</span>' : ''}<small>${s.start}–${s.end}${s.breakMins ? ` · ${s.breakMins}m` : ''} · ${rateText(s)}</small></label>`).join('')}</div></div>
+        <div class="field full"><span class="hint">Leave a box blank to keep each shift's own value.</span></div>
+        <div class="field"><label>New start</label><input name="bStart" type="time" /></div>
+        <div class="field"><label>New end</label><input name="bEnd" type="time" /></div>
+        <div class="field"><label>New break (mins)</label><input name="bBreak" type="number" min="0" step="5" placeholder="keep" /></div>
+        <div class="field"><label>Rate</label>${toggle('bRateMode', 'keep', [['keep', 'Keep'], ['reset', 'Event/day rate'], ['custom', 'Override']])}</div>
+        <div class="field" id="fxBRate" style="display:none"><label>Override rate (${db.settings.currency}) ${e.rateMode === 'day' ? 'per day' : 'per hour'}</label><input name="bRate" type="number" step="0.5" min="0" placeholder="e.g. 15" /></div>
+        ${others.length ? `<div class="field full"><label>Also copy the selected shifts to <span class="hint">(same crew, with the times above)</span> <button type="button" class="btn small ghost" id="fxBRest">All other days</button></label>
+          <div class="chips" id="fxBDays">${others.map((x) => `<span class="chip" data-bd="${x}">${fmtDow(x)}${fxNeeded(e, x) ? ` <small class="fx-chipfill">${fxFilled(e, x)}/${fxNeeded(e, x)}</small>` : ''}</span>`).join('')}</div></div>` : ''}
+      </div>`,
+      foot: `<button class="btn danger left" data-fx-bdel>Delete selected</button><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Apply</button>`,
+      onMount: (m) => {
+        const cnt = () => { $('#fxBCount', m.el).textContent = `${sel.size} selected`; m.el.querySelector('[data-save]').textContent = copyDays.size ? `Apply + copy to ${daysWord(copyDays.size)}` : 'Apply'; };
+        const sync = () => $$('[data-s]', m.el).forEach((c) => { c.checked = sel.has(c.dataset.s); });
+        $('#fxBList', m.el).addEventListener('change', (ev) => { const id = ev.target.dataset.s; if (!id) return; ev.target.checked ? sel.add(id) : sel.delete(id); cnt(); });
+        $('#fxBAll', m.el).addEventListener('click', () => { ss.forEach((s) => !s.paid && sel.add(s.id)); sync(); cnt(); });
+        $('#fxBNone', m.el).addEventListener('click', () => { sel.clear(); sync(); cnt(); });
+        $('#fxBDays', m.el)?.addEventListener('click', (ev) => { const c = ev.target.closest('[data-bd]'); if (!c) return; c.classList.toggle('on'); c.classList.contains('on') ? copyDays.add(c.dataset.bd) : copyDays.delete(c.dataset.bd); cnt(); });
+        $('#fxBRest', m.el)?.addEventListener('click', () => { others.forEach((x) => copyDays.add(x)); $$('[data-bd]', m.el).forEach((c) => c.classList.add('on')); cnt(); });
+        m.el.querySelector('[name=bRateMode]').addEventListener('change', (ev) => { $('#fxBRate', m.el).style.display = ev.target.value === 'custom' ? '' : 'none'; });
+        cnt();
+        m.el.querySelector('[data-fx-bdel]').addEventListener('click', async () => {
+          if (!sel.size) return toast('Select shifts first', 'err');
+          if (!(await confirmBox(`Delete ${sel.size} shift(s) on ${fmtDow(d)}?`, { ok: 'Delete shifts' }))) return;
+          db.shifts = db.shifts.filter((s) => !sel.has(s.id) || s.paid);
+          save(); m.close(); render(); toast(`Deleted ${sel.size} shift(s)`);
+        });
+        m.el.querySelector('[data-save]').addEventListener('click', () => {
+          const f = formData(m.el);
+          if (!sel.size) return toast('Select shifts first', 'err');
+          if (f.bRateMode === 'custom' && !(+f.bRate > 0)) return toast('Enter the override rate', 'err');
+          const wm2 = workerMap(); let edited = 0, made = 0, dupes = 0;
+          const patch = (s, date) => {
+            if (f.bStart) s.start = f.bStart; if (f.bEnd) s.end = f.bEnd; if (f.bBreak !== '') s.breakMins = Math.max(0, +f.bBreak || 0);
+            if (f.bRateMode === 'reset') { const r = rateFor(e, date, wm2.get(s.workerId)); if (r.rate) { s.rateType = r.rateType; s.rate = r.rate; } }
+            if (f.bRateMode === 'custom') { s.rateType = e.rateMode || 'hour'; s.rate = +f.bRate; }
+          };
+          const chosen = ss.filter((s) => sel.has(s.id) && !s.paid);
+          chosen.forEach((s) => { patch(s, d); edited++; });
+          copyDays.forEach((x) => chosen.forEach((s) => {
+            if (db.shifts.some((o) => o.workerId === s.workerId && o.eventId === eid && o.date === x)) { dupes++; return; }
+            const r = rateFor(e, x, wm2.get(s.workerId));
+            const keepOverride = f.bRateMode === 'custom' || (f.bRateMode === 'keep' && !(s.rateType === r.rateType && +s.rate === +rateFor(e, d, wm2.get(s.workerId)).rate));
+            db.shifts.push({ id: uid('s'), workerId: s.workerId, eventId: eid, task: '', date: x, start: s.start, end: s.end, breakMins: s.breakMins, rateType: keepOverride ? s.rateType : r.rateType, rate: keepOverride ? s.rate : r.rate, notes: s.notes || '', paid: false, paidAt: null, paymentId: null });
+            made++;
+          }));
+          save(); m.close(); render();
+          toast(`Updated ${edited} shift(s)${made ? ` · created ${made} on ${daysWord(copyDays.size)}` : ''}${dupes ? ` · ${dupes} already booked` : ''}`, 'ok');
+        });
+      },
+    });
+  }
+
+  /* ---------- roster text for WhatsApp / Telegram ---------- */
+  function fxRosterText({ eid, date, phones }) {
+    const wm = workerMap();
+    const evs = eid ? db.events.filter((x) => x.id === eid) : db.events.filter((x) => db.shifts.some((s) => s.eventId === x.id && s.date === date));
+    return evs.map((e) => {
+      const ss = db.shifts.filter((s) => s.eventId === e.id && (!date || s.date === date));
+      const head = [`*${e.name}*`, e.client ? `🏢 ${e.client}` : '', e.location ? `📍 ${e.location}` : '', !date ? `📅 ${range(e.startDate, e.endDate)}` : ''].filter(Boolean);
+      const days = groupBy(ss.slice().sort((a, b) => (a.date + a.start + (wm.get(a.workerId)?.name || '')).localeCompare(b.date + b.start + (wm.get(b.workerId)?.name || ''))), (s) => s.date);
+      const blocks = days.map(([d, list]) => {
+        const slots = groupBy(list, (s) => `${s.start}–${s.end}`);
+        const need = fxNeeded(e, d); const n = new Set(list.map((s) => s.workerId)).size;
+        let i = 0;
+        return [`📅 *${fmtDow(d)} ${parse(d).getFullYear()}*  (${n}${need ? `/${need}` : ''} crew)`, `⏰ Call time ${list[0].start}`, ...slots.flatMap(([slot, l]) => [
+          ...(slots.length > 1 ? [`_${slot}_`] : []),
+          ...l.map((s) => { const w = wm.get(s.workerId); return `${++i}. ${w?.name || 'Removed worker'}${slots.length > 1 ? '' : ` — ${slot}`}${phones && w?.phone ? ` · ${w.phone}` : ''}`; }),
+        ])].join('\n');
+      });
+      return [head.join('\n'), ...(e.notes ? [`📝 ${e.notes}`] : []), ...(blocks.length ? blocks : ['(no crew booked yet)'])].join('\n\n');
+    }).join('\n\n— — —\n\n') || 'No event shifts on this day.';
+  }
+  function fxPhoneList(eid, date) {
+    const wm = workerMap(); const ids = new Set(db.shifts.filter((s) => (eid ? s.eventId === eid : s.eventId) && (!date || s.date === date)).map((s) => s.workerId));
+    return [...ids].map((id) => wm.get(id)).filter((w) => w && w.phone).sort((a, b) => a.name.localeCompare(b.name));
+  }
+  function fxRoster(eid, date) {
+    const e = eid ? db.events.find((x) => x.id === eid) : null;
+    const o = { eid, date, phones: false };
+    openModal({
+      title: '📋 Roster to share', wide: true,
+      body: `<div class="form">
+        ${e && date ? `<div class="field"><label>Which days</label>${toggle('fxScope', 'day', [['day', fmtDow(date)], ['all', 'Whole event']])}</div>` : ''}
+        <div class="field"><label>Phone numbers</label>${toggle('fxPh', 'no', [['no', 'Names only'], ['yes', 'With phones']])}</div>
+        <div class="field full"><label>Preview <span class="hint">(you can edit before copying)</span></label><textarea class="fx-roster" id="fxRosterTxt" spellcheck="false"></textarea></div>
+      </div>`,
+      foot: `<button class="btn left" data-fx-ph>☎️ Copy phone numbers</button>${navigator.share ? '<button class="btn" data-fx-share>Share…</button>' : ''}<button class="btn primary" data-fx-copy>📋 Copy roster</button>`,
+      onMount: (m) => {
+        const ta = $('#fxRosterTxt', m.el);
+        const build = () => { const f = formData(m.el); o.phones = f.fxPh === 'yes'; o.date = e && f.fxScope === 'all' ? '' : date; ta.value = fxRosterText(o); };
+        m.el.addEventListener('change', (ev) => { if (ev.target.name === 'fxScope' || ev.target.name === 'fxPh') build(); });
+        build();
+        m.el.querySelector('[data-fx-copy]').addEventListener('click', () => fxCopy(ta.value));
+        m.el.querySelector('[data-fx-share]')?.addEventListener('click', () => navigator.share({ text: ta.value }).catch(() => {}));
+        m.el.querySelector('[data-fx-ph]').addEventListener('click', () => { const l = fxPhoneList(eid, o.date); if (!l.length) return toast('No phone numbers to copy', 'err'); fxCopy(l.map((w) => w.phone).join('\n'), `Copied ${l.length} phone number(s)`); });
+      },
+    });
+  }
+
+  /* ---------- duplicate event ---------- */
+  function fxDuplicate(eid) {
+    const e = db.events.find((x) => x.id === eid); if (!e) return;
+    const len = diffDays(e.startDate, e.endDate);
+    const def = addDays(e.startDate, Math.max(7, Math.ceil((diffDays(e.startDate, today()) + 1) / 7) * 7));
+    const nShifts = db.shifts.filter((s) => s.eventId === eid).length;
+    openModal({
+      title: `Duplicate · ${esc(e.name)}`,
+      body: `<div class="form">
+        <div class="field full"><label>New event name</label><input name="dName" value="${esc(e.name)}" /></div>
+        <div class="field"><label>New start date</label><input name="dStart" type="date" value="${def}" /></div>
+        <div class="field"><label>Ends</label><div class="calc-box" style="font-size:13.5px"><span id="fxDEnd"></span></div></div>
+        <div class="field full fx-checks">
+          <label><input type="checkbox" name="dCrew" ${nShifts ? 'checked' : 'disabled'} /> Copy crew &amp; shift times (${nShifts} shift(s), moved to the new dates)</label>
+          <label><input type="checkbox" name="dRates" checked /> Copy special day rates${Object.keys(e.dayRates || {}).length ? ` (${Object.keys(e.dayRates).length})` : ''}</label>
+          <label><input type="checkbox" name="dNeed" checked /> Copy crew needed${+e.crewNeeded ? ` (${e.crewNeeded}/day)` : ''}</label>
+        </div>
+        <div class="full" id="fxDWarn"></div>
+      </div>`,
+      foot: `<button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Create copy</button>`,
+      onMount: (m) => {
+        const upd = () => {
+          const f = formData(m.el); if (!f.dStart) return;
+          const off = diffDays(e.startDate, f.dStart);
+          $('#fxDEnd', m.el).textContent = `${fmtDow(addDays(f.dStart, len))} · ${daysWord(len + 1)}`;
+          const moved = f.dCrew ? db.shifts.filter((s) => s.eventId === eid).map((s) => ({ ...s, id: null, date: addDays(s.date, off) })) : [];
+          const busy = moved.filter((s) => clashesFor(s).length).length;
+          $('#fxDWarn', m.el).innerHTML = busy ? `<div class="warnbox">⚠ ${busy} copied shift(s) clash with other bookings on the new dates — they'll show a Clash tag.</div>` : '';
+        };
+        m.el.addEventListener('input', upd); m.el.addEventListener('change', upd); upd();
+        m.el.querySelector('[data-save]').addEventListener('click', () => {
+          const f = formData(m.el);
+          if (!f.dName || !f.dStart) return toast('Name and start date are required', 'err');
+          const off = diffDays(e.startDate, f.dStart); const shiftObj = (o) => Object.fromEntries(Object.entries(o || {}).map(([d, v]) => [addDays(d, off), v]));
+          const n = { ...JSON.parse(JSON.stringify(e)), id: uid('e'), name: f.dName, startDate: f.dStart, endDate: addDays(f.dStart, len),
+            dayRates: f.dRates ? shiftObj(e.dayRates) : {}, crewNeeded: f.dNeed ? +e.crewNeeded || 0 : 0, crewByDay: f.dNeed ? shiftObj(e.crewByDay) : {} };
+          db.events.push(n);
+          let made = 0;
+          if (f.dCrew) {
+            const wm = workerMap();
+            db.shifts.filter((s) => s.eventId === eid).forEach((s) => {
+              const w = wm.get(s.workerId); if (!w) return;
+              const nd = addDays(s.date, off); const std = rateFor(e, s.date, w); const r = rateFor(n, nd, w);
+              const override = !(s.rateType === std.rateType && +s.rate === +std.rate);
+              db.shifts.push({ id: uid('s'), workerId: s.workerId, eventId: n.id, task: '', date: nd, start: s.start, end: s.end, breakMins: s.breakMins || 0, rateType: override ? s.rateType : r.rateType, rate: override ? s.rate : r.rate, notes: s.notes || '', paid: false, paidAt: null, paymentId: null });
+              made++;
+            });
+          }
+          save(); m.close(); toast(`Event copied${made ? ` with ${made} shift(s)` : ''}`, 'ok'); go('event/' + n.id);
+        });
+      },
+    });
+  }
+
+  /* ---------- quick-assign one person (from their profile) ---------- */
+  function fxQuickAssign(wid) {
+    const w = db.workers.find((x) => x.id === wid); if (!w) return;
+    const t = today(); const evs = db.events.filter((e) => e.endDate >= t).sort((a, b) => a.startDate.localeCompare(b.startDate));
+    openModal({
+      title: `Add ${esc(w.name)} to an event`,
+      body: evs.length ? `<p class="muted" style="margin-top:0">Pick an event — the days ${esc(w.name.split(' ')[0])} is free are ticked for you.</p><div class="list more-list">${evs.map((e) => {
+        const free = eventDays(e).filter((d) => d >= t && !db.shifts.some((s) => s.workerId === wid && s.date === d)).length;
+        const on = new Set(db.shifts.filter((s) => s.workerId === wid && s.eventId === e.id).map((s) => s.date)).size;
+        return `<button class="row-item" data-act="fx-qa-ev" data-arg="${wid}|${e.id}" data-close><span class="more-ico" style="color:${esc(e.color)}">●</span><span class="grow" style="text-align:left"><span class="title">${esc(e.name)}</span><span class="meta" style="display:block">${range(e.startDate, e.endDate)} · free ${daysWord(free)}${on ? ` · already on ${daysWord(on)}` : ''}</span></span><span class="muted">›</span></button>`;
+      }).join('')}</div>` : '<div class="empty"><div class="big">🎪</div>No upcoming events.</div>',
+    });
+  }
+  function fxQuickAssignEvent(wid, eid) {
+    const e = db.events.find((x) => x.id === eid); if (!e) return; const t = today();
+    const free = eventDays(e).filter((d) => d >= t && !db.shifts.some((s) => s.workerId === wid && s.date === d));
+    fxAssignPreset(eid, { workerIds: [wid], days: free.length > 7 ? free.slice(0, 1) : free });
+  }
+
+  function fxAct(act, arg) {
+    const [a, b] = String(arg || '').split('|');
+    switch (act) {
+      case 'fx-assign-day': fxAssignPreset(a, { days: [b] }); break;
+      case 'fx-day': fxDayMenu(a, b); break;
+      case 'fx-bulk': fxBulkDay(a, b); break;
+      case 'fx-need': fxCrewNeeded(a); break;
+      case 'fx-roster': fxRoster(a, b); break;
+      case 'fx-phones': { const l = fxPhoneList(a, b); if (!l.length) { toast('No phone numbers to copy', 'err'); break; } fxCopy(l.map((w) => w.phone).join('\n'), `Copied ${l.length} phone number(s)`); break; }
+      case 'fx-dup': fxDuplicate(a); break;
+      case 'fx-qa': fxQuickAssign(a); break;
+      case 'fx-qa-ev': fxQuickAssignEvent(a, b); break;
+    }
+  }
 
   /* ---------------- boot ---------------- */
   db = load();
