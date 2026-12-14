@@ -309,10 +309,10 @@
     </div>
 
     <div class="grid stats">
-      <div class="stat glass accent"><span class="glyph">💸</span><div class="label">Outstanding pay</div><div class="value">${money(sum(owed, shiftPay))}</div><div class="sub">${new Set(owed.map((s) => s.workerId)).size} workers · ${owed.length} shifts worked</div></div>
-      <div class="stat glass"><span class="glyph">🎪</span><div class="label">Events · next 30 days</div><div class="value">${next30.length}</div><div class="sub">${upcoming.length} upcoming in total</div></div>
-      <div class="stat glass"><span class="glyph">🗓️</span><div class="label">Shifts · next 7 days</div><div class="value">${week.length}</div><div class="sub">${new Set(week.map((s) => s.workerId)).size} different workers</div></div>
-      <div class="stat glass"><span class="glyph">👥</span><div class="label">People in database</div><div class="value">${db.workers.length}</div><div class="sub">${db.workers.filter((w) => w.type === 'temp').length} temp · ${db.workers.filter(isPerm).length} perm</div><div class="sub">Paid this month: ${money(paidMonth)}</div></div>
+      <button type="button" class="stat glass accent tap" data-act="go" data-arg="payroll"><span class="glyph">💸</span><div class="label">Outstanding pay</div><div class="value">${money(sum(owed, shiftPay))}</div><div class="sub">${new Set(owed.map((s) => s.workerId)).size} workers · ${owed.length} shifts worked</div><span class="go">View ›</span></button>
+      <button type="button" class="stat glass tap" data-act="stat-events"><span class="glyph">🎪</span><div class="label">Events · next 30 days</div><div class="value">${next30.length}</div><div class="sub">${upcoming.length} upcoming in total</div><span class="go">View ›</span></button>
+      <button type="button" class="stat glass tap" data-act="roster"><span class="glyph">🗓️</span><div class="label">Shifts · next 7 days</div><div class="value">${week.length}</div><div class="sub">${new Set(week.map((s) => s.workerId)).size} different workers</div><span class="go">View ›</span></button>
+      <button type="button" class="stat glass tap" data-act="go" data-arg="workers"><span class="glyph">👥</span><div class="label">People in database</div><div class="value">${db.workers.length}</div><div class="sub">${db.workers.filter((w) => w.type === 'temp').length} temp · <span class="sub-link" data-act="go" data-arg="staff">${db.workers.filter(isPerm).length} perm</span></div><div class="sub">Paid this month: ${money(paidMonth)}</div><span class="go">View ›</span></button>
     </div>
 
     <div class="grid two">
@@ -341,6 +341,19 @@
       </div>
     </div>`;
   }
+  /* Next 7 days roster (from the dashboard card) */
+  function showRoster() {
+    const t = today(); const end = addDays(t, 6); const em = eventMap();
+    const week = db.shifts.filter((s) => s.date >= t && s.date <= end).sort((a, b) => (a.date + a.start).localeCompare(b.date + b.start));
+    openModal({
+      title: `Next 7 days · ${week.length} shifts`, wide: true,
+      body: week.length ? groupBy(week, (s) => s.date).map(([d, ss]) => `
+        <div class="day-head"><span>${fmtDow(d)}${d === t ? ' · Today' : ''}</span><span class="muted">${new Set(ss.map((s) => s.workerId)).size} on shift · ${money(sum(ss, shiftPay))}</span></div>
+        ${shiftTable(ss, em, { showDate: false })}`).join('') : '<div class="empty"><div class="big">🗓️</div>No shifts booked in the next 7 days.</div>',
+      foot: `<button class="btn" data-close>Close</button><button class="btn primary" data-act="go" data-arg="calendar" data-close>Open calendar</button>`,
+    });
+  }
+
   function greet() { const h = new Date().getHours(); return h < 12 ? 'morning' : h < 18 ? 'afternoon' : 'evening'; }
   function eventStatus(e) {
     const t = today();
@@ -1277,6 +1290,8 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
     if (el.closest('.actions') && el.closest('tr.clickable') && el !== el.closest('tr.clickable')) ev.stopPropagation();
     switch (act) {
       case 'go': go(arg); break;
+      case 'stat-events': state.evFilter = 'upcoming'; state.evq = ''; go('events'); break;
+      case 'roster': showRoster(); break;
       case 'more': openModal({
         title: 'More',
         body: `<div class="list more-list">${[['staff', PERM_LOGO(26), 'Perm Staff'], ['paid', '🧾', 'Paid Log'], ['settings', '⚙️', 'Settings']].map(([h, ic, l]) => `<a class="row-item" href="#${h}" data-close><span class="more-ico">${ic}</span><span class="grow title">${l}</span><span class="muted">›</span></a>`).join('')}
