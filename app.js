@@ -601,7 +601,6 @@
         </tbody></table></div>` : '<p class="muted">No payments yet.</p>'}`,
       foot: `<button class="btn danger left" data-act="del-worker" data-arg="${w.id}" data-close>Remove</button>
              <button class="btn" data-act="edit-worker" data-arg="${w.id}" data-close>Edit</button>
-             <button class="btn" data-act="fx-qa" data-arg="${w.id}" data-close>🎪 Add to event</button>
              <button class="btn primary" data-act="new-shift" data-arg="${w.id}" data-close>＋ Book shift</button>`,
     });
   }
@@ -922,7 +921,7 @@
       </div>`,
       foot: `<span class="hint left" id="assignHint"></span><button class="btn" data-close>Cancel</button><button class="btn primary" data-save>Assign</button>`,
       onMount: (m) => {
-        const fx = fxAssign(m, e, days, picked, pickedDays, () => draw()); // FEATURES: smart picker
+        const fx = fxAssign(m, e, days, picked, pickedDays, () => draw()); // FEATURES: teams, copy crew, call times
         const picker = $('#picker', m.el); const hint = $('#assignHint', m.el);
         const draw = () => {
           const q = $('#pickSearch', m.el).value.toLowerCase();
@@ -1603,15 +1602,7 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
   /* ---------- smart picker (hooked into assignWorkers) ---------- */
   function fxAssign(m, e, days, picked, pickedDays, redraw) {
     const pre = fxPending; fxPending = null;
-    const em = eventMap(); const t = today(); const ck = (e.client || '').trim().toLowerCase();
-    const byW = new Map(groupBy(db.shifts, (s) => s.workerId));
-    const info = new Map();
-    db.workers.forEach((w) => {
-      const ss = byW.get(w.id) || [];
-      const past = ss.filter((s) => s.date <= t);
-      info.set(w.id, { last: past.reduce((a, s) => (s.date > a ? s.date : a), ''), client: ck ? ss.filter((s) => s.eventId && s.eventId !== e.id && (em.get(s.eventId)?.client || '').trim().toLowerCase() === ck).length : 0 });
-    });
-    const st = { show: 'all', type: 'all', sort: 'best' };
+    const exists = new Set(db.workers.map((w) => w.id));
     const el = (n) => m.el.querySelector(`[name=${n}]`);
     // default call time: preset → this event's most common times
     const times = pre?.start ? pre : fxCommonTimes(e.id);
@@ -1624,19 +1615,6 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
     // filled/needed on each day chip
     $$('#dayChips .chip', m.el).forEach((c) => { const n = fxNeeded(e, c.dataset.d); if (n) c.insertAdjacentHTML('beforeend', ` <small class="fx-chipfill">${fxFilled(e, c.dataset.d)}/${n}</small>`); });
 
-    const status = (wid) => {
-      const start = el('start').value, end = el('end').value; const r = { busy: [], on: 0 };
-      if (!start || !end) return r;
-      pickedDays.forEach((d) => {
-        const mine = (byW.get(wid) || []).filter((s) => s.date === d);
-        if (mine.some((s) => s.eventId === e.id)) { r.on++; return; }
-        const c = clashesFor({ id: null, workerId: wid, date: d, start, end }, mine);
-        if (c.length) r.busy.push({ d, s: c[0] });
-      });
-      return r;
-    };
-    const period = () => periodOf([...pickedDays].sort()[0] || days[0]);
-    const periodCount = (wid, p) => (byW.get(wid) || []).filter((s) => s.date >= p.start && s.date <= p.end).length;
 
     const teamChips = () => (db.teams || []).map((tm) => `<span class="chip fx-team" data-fx-team="${tm.id}" title="Add ${tm.workerIds.length} people">👥 ${esc(tm.name)} <small>${tm.workerIds.length}</small><b class="fx-x" data-fx-del="${tm.id}" title="Delete team">×</b></span>`).join('');
     const sourceOpts = () => {
@@ -1649,41 +1627,23 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
       return `<option value="">Copy crew from…</option>${dayOpts ? `<optgroup label="This event">${dayOpts}</optgroup>` : ''}${evOpts ? `<optgroup label="Other events">${evOpts}</optgroup>` : ''}`;
     };
     $('#pickSearch', m.el).insertAdjacentHTML('afterend', `
-      <div class="fx-pickbar">
-        <div class="seg" data-fxseg="show">${[['all', 'All'], ['free', 'Free'], ['client', 'Client regulars'], ['recent', 'Worked recently']].map(([k, l]) => `<button type="button" class="${k === 'all' ? 'on' : ''}" data-fxv="${k}">${l}</button>`).join('')}</div>
-        <div class="seg" data-fxseg="type">${[['all', 'Everyone'], ['temp', 'Temp'], ['perm', 'Perm']].map(([k, l]) => `<button type="button" class="${k === 'all' ? 'on' : ''}" data-fxv="${k}">${l}</button>`).join('')}</div>
-        <select class="fx-sort" id="fxSort" aria-label="Sort"><option value="best">Sort: best fit</option><option value="name">Sort: A–Z</option><option value="fewest">Sort: fewest shifts this fortnight</option><option value="recent">Sort: worked most recently</option><option value="client">Sort: most shifts for this client</option></select>
-      </div>
       <div class="fx-pickacts">
-        <button type="button" class="btn small" id="fxAll">✓ Select all shown</button>
         <button type="button" class="btn small ghost" id="fxNone">Clear</button>
         <select class="fx-sort" id="fxFrom">${sourceOpts()}</select>
         <button type="button" class="btn small" id="fxSaveTeam">＋ Save as team</button>
       </div>
-      <div class="chips fx-teams" id="fxTeams">${teamChips()}</div>
-      <div class="hint fx-warn" id="fxWarn"></div>`);
-    let shown = [];
-    const warn = () => {
-      let busy = 0; picked.forEach((id) => { if (status(id).busy.length) busy++; });
-      $('#fxWarn', m.el).innerHTML = busy ? `<span class="pill red">⚠ ${busy} selected ${busy === 1 ? 'is' : 'are'} already booked elsewhere on a picked day</span>` : '';
-    };
-    const later = () => setTimeout(() => { redraw(); }, 0);
+      <div class="chips fx-teams" id="fxTeams">${teamChips()}</div>`);
     m.el.addEventListener('click', (ev) => {
-      const seg = ev.target.closest('[data-fxseg] [data-fxv]');
-      if (seg) { const box = seg.parentElement; $$('[data-fxv]', box).forEach((b) => b.classList.toggle('on', b === seg)); st[box.dataset.fxseg] = seg.dataset.fxv; redraw(); return; }
       const del = ev.target.closest('[data-fx-del]');
       if (del) { ev.stopPropagation(); const tm = db.teams.find((x) => x.id === del.dataset.fxDel); confirmBox(`Delete the saved team <b>${esc(tm?.name)}</b>? Nobody is removed from shifts.`, { ok: 'Delete team' }).then((ok) => { if (!ok) return; db.teams = db.teams.filter((x) => x !== tm); save(); $('#fxTeams', m.el).innerHTML = teamChips(); }); return; }
       const team = ev.target.closest('[data-fx-team]');
-      if (team) { const tm = db.teams.find((x) => x.id === team.dataset.fxTeam); const ids = (tm?.workerIds || []).filter((id) => info.has(id)); ids.forEach((id) => picked.add(id)); redraw(); toast(`Added ${ids.length} from ${tm.name}`, 'ok'); return; }
-      if (ev.target.closest('#dayChips [data-d], #allDays')) later();
+      if (team) { const tm = db.teams.find((x) => x.id === team.dataset.fxTeam); const ids = (tm?.workerIds || []).filter((id) => exists.has(id)); ids.forEach((id) => picked.add(id)); redraw(); toast(`Added ${ids.length} from ${tm.name}`, 'ok'); return; }
     });
-    $('#fxSort', m.el).addEventListener('change', (ev) => { st.sort = ev.target.value; redraw(); });
     $('#fxFrom', m.el).addEventListener('change', (ev) => {
       const [kind, v] = ev.target.value.split('|'); if (!kind) return;
-      const ids = new Set(db.shifts.filter((s) => (kind === 'day' ? s.eventId === e.id && s.date === v : s.eventId === v)).map((s) => s.workerId).filter((id) => info.has(id)));
+      const ids = new Set(db.shifts.filter((s) => (kind === 'day' ? s.eventId === e.id && s.date === v : s.eventId === v)).map((s) => s.workerId).filter((id) => exists.has(id)));
       ids.forEach((id) => picked.add(id)); ev.target.value = ''; redraw(); toast(`Added ${ids.size} people`, 'ok');
     });
-    $('#fxAll', m.el).addEventListener('click', () => { shown.forEach((w) => picked.add(w.id)); redraw(); });
     $('#fxNone', m.el).addEventListener('click', () => { picked.clear(); redraw(); });
     $('#fxSaveTeam', m.el).addEventListener('click', () => {
       if (!picked.size) return toast('Select some people first', 'err');
@@ -1703,43 +1663,8 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
         },
       });
     });
-    ['start', 'end'].forEach((n) => el(n).addEventListener('change', later));
-    $('#picker', m.el).addEventListener('change', () => setTimeout(warn, 0));
-
-    return {
-      filter(list) {
-        const p = period(); const cache = new Map(); const S = (id) => { if (!cache.has(id)) cache.set(id, status(id)); return cache.get(id); };
-        let out = list.filter((w) => {
-          if (st.type !== 'all' && w.type !== st.type) return false;
-          if (st.show === 'free') { const s = S(w.id); return !s.busy.length && s.on < pickedDays.size; }
-          if (st.show === 'client') return info.get(w.id)?.client > 0;
-          if (st.show === 'recent') { const l = info.get(w.id)?.last; return l && diffDays(l, t) <= 30; }
-          return true;
-        });
-        const nm = (a, b) => a.name.localeCompare(b.name);
-        const by = {
-          name: nm,
-          fewest: (a, b) => periodCount(a.id, p) - periodCount(b.id, p) || nm(a, b),
-          recent: (a, b) => (info.get(b.id)?.last || '').localeCompare(info.get(a.id)?.last || '') || nm(a, b),
-          client: (a, b) => (info.get(b.id)?.client || 0) - (info.get(a.id)?.client || 0) || nm(a, b),
-          best: (a, b) => { const sa = S(a.id), sb = S(b.id); const ra = sa.busy.length ? 2 : sa.on && sa.on >= pickedDays.size ? 1 : 0, rb = sb.busy.length ? 2 : sb.on && sb.on >= pickedDays.size ? 1 : 0;
-            return ra - rb || (info.get(b.id)?.client || 0) - (info.get(a.id)?.client || 0) || (info.get(b.id)?.last || '').localeCompare(info.get(a.id)?.last || '') || nm(a, b); },
-        };
-        out = out.slice().sort(by[st.sort] || nm);
-        shown = out.slice(0, 150);
-        setTimeout(warn, 0);
-        this._S = S;
-        return out;
-      },
-      badge(w) {
-        if (!pickedDays.size) return '';
-        const s = (this._S || status)(w.id); const i = info.get(w.id) || {};
-        const star = i.client ? `<span class="pill orange fx-mini" title="${i.client} shift(s) for ${esc(e.client)} before">★ ${i.client}</span>` : '';
-        if (s.busy.length) return `${star}<span class="pill red fx-busy" title="${esc(s.busy.map((b) => `${fmtDow(b.d)}: ${shiftLabel(b.s, em)} ${b.s.start}–${b.s.end}`).join('\n'))}">Busy ${s.busy.slice(0, 2).map((b) => fxShowDow(b.d)).join(', ')}${s.busy.length > 2 ? '…' : ''}</span>`;
-        if (s.on && s.on >= pickedDays.size) return `${star}<span class="pill grey fx-on">Already on</span>`;
-        return `${star}<span class="pill green fx-free">${s.on ? `Free ${pickedDays.size - s.on}/${pickedDays.size}` : 'Free'}</span>`;
-      },
-    };
+    // plain A–Z list (no smart filtering/badges)
+    return { filter: (list) => list, badge: () => '' };
   }
   function fxAssignPreset(eid, preset) { fxPending = preset; assignWorkers(eid); }
 
@@ -1928,24 +1853,6 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
   }
 
   /* ---------- quick-assign one person (from their profile) ---------- */
-  function fxQuickAssign(wid) {
-    const w = db.workers.find((x) => x.id === wid); if (!w) return;
-    const t = today(); const evs = db.events.filter((e) => e.endDate >= t).sort((a, b) => a.startDate.localeCompare(b.startDate));
-    openModal({
-      title: `Add ${esc(w.name)} to an event`,
-      body: evs.length ? `<p class="muted" style="margin-top:0">Pick an event — the days ${esc(w.name.split(' ')[0])} is free are ticked for you.</p><div class="list more-list">${evs.map((e) => {
-        const free = eventDays(e).filter((d) => d >= t && !db.shifts.some((s) => s.workerId === wid && s.date === d)).length;
-        const on = new Set(db.shifts.filter((s) => s.workerId === wid && s.eventId === e.id).map((s) => s.date)).size;
-        return `<button class="row-item" data-act="fx-qa-ev" data-arg="${wid}|${e.id}" data-close><span class="more-ico" style="color:${esc(e.color)}">●</span><span class="grow" style="text-align:left"><span class="title">${esc(e.name)}</span><span class="meta" style="display:block">${range(e.startDate, e.endDate)} · free ${daysWord(free)}${on ? ` · already on ${daysWord(on)}` : ''}</span></span><span class="muted">›</span></button>`;
-      }).join('')}</div>` : '<div class="empty"><div class="big">🎪</div>No upcoming events.</div>',
-    });
-  }
-  function fxQuickAssignEvent(wid, eid) {
-    const e = db.events.find((x) => x.id === eid); if (!e) return; const t = today();
-    const free = eventDays(e).filter((d) => d >= t && !db.shifts.some((s) => s.workerId === wid && s.date === d));
-    fxAssignPreset(eid, { workerIds: [wid], days: free.length > 7 ? free.slice(0, 1) : free });
-  }
-
   function fxAct(act, arg) {
     const [a, b] = String(arg || '').split('|');
     switch (act) {
@@ -1956,8 +1863,6 @@ ${s.rows.map((r) => `<Row>${keys.map((k) => cell(r[k])).join('')}</Row>`).join('
       case 'fx-roster': fxRoster(a, b); break;
       case 'fx-phones': { const l = fxPhoneList(a, b); if (!l.length) { toast('No phone numbers to copy', 'err'); break; } fxCopy(l.map((w) => w.phone).join('\n'), `Copied ${l.length} phone number(s)`); break; }
       case 'fx-dup': fxDuplicate(a); break;
-      case 'fx-qa': fxQuickAssign(a); break;
-      case 'fx-qa-ev': fxQuickAssignEvent(a, b); break;
     }
   }
 

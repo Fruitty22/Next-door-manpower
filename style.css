@@ -596,10 +596,9 @@ td.t-time .pill { margin-left: 2px; }
 
 /* ===== FEATURES ===== */
 /* smart picker toolbar (Assign workers) */
-.field:has(> .fx-pickbar), .field:has(> #fxBList), .fx-need-grid { min-width: 0; }
-.fx-pickbar, .fx-pickacts { max-width: 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; }
-.fx-pickbar .seg button { padding: 5px 11px; font-size: 12.5px; }
+.field:has(> #fxBList), .fx-need-grid { min-width: 0; }
 .fx-sort { padding: 7px 10px; border-radius: 11px; border: 1px solid var(--line); background: var(--glass-strong); font-size: 13px; font-weight: 600; color: var(--text); max-width: 100%; }
+.fx-pickacts { max-width: 100%; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; margin: 8px 0 0; }
 .fx-pickacts .fx-sort { flex: 1 1 180px; }
 .fx-teams:empty { display: none; }
 .fx-teams { margin-top: 8px; }
@@ -607,11 +606,6 @@ td.t-time .pill { margin-left: 2px; }
 .fx-team small { opacity: .7; }
 .fx-x { display: inline-grid; place-items: center; width: 18px; height: 18px; border-radius: 50%; background: var(--line); font-size: 13px; line-height: 1; color: var(--muted); }
 .fx-x:hover { background: rgba(255,59,48,.18); color: var(--red); }
-.fx-warn:empty { display: none; }
-.fx-warn { margin-top: 6px; }
-.picker label .fx-mini { padding: 1px 7px; font-size: 11px; }
-.picker label:has(.fx-busy), .picker label:has(.fx-on) { opacity: .55; }
-.picker label:has(.fx-busy) input, .picker label:has(.fx-on) input { filter: grayscale(1); }
 .picker label.fx-paid { opacity: .55; cursor: default; }
 .picker { margin-top: 8px; }
 .chip .fx-chipfill { font-size: 10.5px; font-weight: 700; opacity: .75; }
@@ -642,8 +636,6 @@ td.t-time .pill { margin-left: 2px; }
 textarea.fx-roster { min-height: 280px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 13px; line-height: 1.5; white-space: pre-wrap; resize: vertical; }
 
 @media (max-width: 820px) {
-  .fx-pickbar .seg button { padding: 6px 9px; }
-  .fx-pickbar .fx-sort { flex: 1 1 140px; min-width: 0; }
   .fx-pickacts .btn { flex: 1 1 auto; }
   .fx-pickacts .fx-sort { flex: 1 1 100%; order: 9; }
   .fx-sort { font-size: 16px !important; }
